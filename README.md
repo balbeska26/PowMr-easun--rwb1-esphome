@@ -18,9 +18,9 @@ publishes the confirmed read-only telemetry block to Home Assistant. No MAC
 address or inverter-control entity is required.
 The integration is fully universal and ready for both single‑tracker and dual‑tracker PowMr / EASUN inverters with the RWB1‑04 module.
 
-# PowMr / EASUN RWB1-04 BLE Monitor for ESPHome & Home Assistant
+# PowMr / EASUN RWB1-(01-..-06, 50-..-53) BLE Monitor for ESPHome & Home Assistant
 
-A local, **read-only** component for **ESPHome (2026.11+)** that enables the retrieval of full telemetry and configuration settings from **PowMr** and **EASUN** hybrid solar inverters (such as the HVM / VM II 4.2 kW, 6.2 kW, and similar series). It connects directly via Bluetooth Low Energy (BLE) using the standard **RWB1-04** (`SSL_...`) data logger—no SUN WISE cloud or internet connection required.
+A local, **read-only** component for **ESPHome (2026.11+)** that enables the retrieval of full telemetry and configuration settings from **PowMr** and **EASUN** hybrid solar inverters (such as the HVM / VM II 4.2 kW, 6.2 kW, and similar series). It connects directly via Bluetooth Low Energy (BLE) using the standard **(01-..-06, 50-..-53)** (`SSL_...`) data logger—no SUN WISE cloud or internet connection required.
 
 ## Features
 
