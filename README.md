@@ -9,14 +9,14 @@
 ![Illustrated hardware overview showing a hybrid solar inverter, an RWB1-(01-..-06, 50-..-53) dongle and an ESP32-C3 development board](docs/images/easun-rwb1-esphome-hardware.png)
 
 *Illustrated hardware overview. Product appearance can vary between inverter,
-RWB1-04 and ESP32-C3 revisions.*
+RWB1-(01-..-06, 50-..-53) and ESP32-C3 revisions.*
 
 [`esphome/rwb1_ble.yaml`](esphome/rwb1_ble.yaml) is the ready-to-use ESP32-C3
 configuration. It discovers the
 nearby RWB1 from its `SSL_` Bluetooth name, keeps one BLE connection open and
 publishes the confirmed read-only telemetry block to Home Assistant. No MAC
 address or inverter-control entity is required.
-The integration is fully universal and ready for both single‑tracker and dual‑tracker PowMr / EASUN inverters with the RWB1‑04 module.
+The integration is fully universal and ready for both single‑tracker and dual‑tracker PowMr / EASUN inverters with the RWB1-(01-..-06, 50-..-53) module.
 
 # PowMr / EASUN RWB1-(01-..-06, 50-..-53) BLE Monitor for ESPHome & Home Assistant
 
