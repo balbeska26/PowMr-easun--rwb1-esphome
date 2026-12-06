@@ -33,7 +33,7 @@ A local, **read-only** component for **ESPHome (2026.11+)** that enables the ret
 
 ## Compatible Hardware
 
-- **Inverters:** PowMr / EASUN Power (4.2 kW, 6.2 kW, etc.) equipped with an external Bluetooth/Wi-Fi module, model **RWB1-04** (the device name broadcast over the air begins with `SSL_...`).
+- **Inverters:** PowMr / EASUN Power (4.2 kW, 6.2 kW, etc.) equipped with an external Bluetooth/Wi-Fi module, model **RWB1-(01-..-06, 50-..-53)** (the device name broadcast over the air begins with `SSL_...`).
 - **Microcontroller:** Any **ESP32** board with BLE support (tested on the **ESP32-C3 SuperMini** using the `esp-idf` framework).
 - **ESPHome Version:** `2026.11.0` or later.
 ## Supported sensors for the `rwb1_ble` component
