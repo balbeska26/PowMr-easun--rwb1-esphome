@@ -6,7 +6,7 @@
 > Status: initial stable release. Direct BLE telemetry and Wi-Fi/BLE
 > coexistence are validated on the tested ESP32-C3 configuration.
 
-![Illustrated hardware overview showing a hybrid solar inverter, an RWB1-04 dongle and an ESP32-C3 development board](docs/images/easun-rwb1-esphome-hardware.png)
+![Illustrated hardware overview showing a hybrid solar inverter, an RWB1-(01-..-06, 50-..-53) dongle and an ESP32-C3 development board](docs/images/easun-rwb1-esphome-hardware.png)
 
 *Illustrated hardware overview. Product appearance can vary between inverter,
 RWB1-04 and ESP32-C3 revisions.*
