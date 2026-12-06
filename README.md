@@ -145,7 +145,7 @@ same identifier is not labelled consistently across applications: look for
 **DTU ID**, **Device PN** or **Device Name**. The tested application displays
 its menus in English, but translated versions may use equivalent names.
 
-1. Open the vendor application and sign in to the account that owns the EASUN
+1. Open the vendor application and sign in to the account that owns the PowMr(EASUN)
    installation.
 2. On the home/device screen, open the PowMr(EASUN) installation or datalogger.
 3. Open **Device Information**. Depending on the application version, this may
