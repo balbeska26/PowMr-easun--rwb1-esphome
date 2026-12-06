@@ -46,7 +46,7 @@ ota:
   - platform: esphome
     password: !secret ota_password
 
-xternal_components:
+external_components:
   - source: github://balbeska26/PowMr-easun--rwb1-esphome
     components: [rwb1_ble]
     refresh: 1d 
