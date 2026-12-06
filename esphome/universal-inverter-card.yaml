@@ -1,0 +1,45 @@
+type: custom:universal-inverter-card
+title: PowMr 4.2kW
+language: ru
+system_voltage: '24'
+inverter_rated_power: 4200
+show_solar: true
+show_bms: false
+show_controls: false
+show_energy: true
+grid_position: bottom
+entities:
+  grid_power: sensor.powmr_inverter_rwb1_grid_import_power
+  load_power: sensor.powmr_inverter_rwb1_load_active_power
+  solar_power: sensor.powmr_inverter_rwb1_pv_total_power
+  battery_charge_power: sensor.powmr_inverter_rwb1_battery_charge_power
+  battery_discharge_power: sensor.powmr_inverter_rwb1_battery_discharge_power
+grid_voltage_entity: sensor.powmr_inverter_rwb1_grid_voltage
+grid_frequency_entity: sensor.powmr_inverter_rwb1_grid_frequency
+output_voltage_entity: sensor.powmr_inverter_rwb1_output_voltage
+output_frequency_entity: sensor.powmr_inverter_rwb1_output_frequency
+load_percentage_entity: sensor.powmr_inverter_rwb1_load_percentage
+inverter_load_percent_entity: sensor.powmr_inverter_rwb1_load_percentage
+rated_power_entity: sensor.powmr_inverter_rwb1_rated_power
+operating_mode_entity: sensor.powmr_inverter_rwb1_inverter_status
+pv1_power_entity: sensor.powmr_inverter_rwb1_pv_power
+pv1_voltage_entity: sensor.powmr_inverter_rwb1_pv_voltage
+pv1_current_entity: sensor.powmr_inverter_rwb1_pv_current
+pv2_power_entity: sensor.powmr_inverter_rwb1_pv2_power
+pv2_voltage_entity: sensor.powmr_inverter_rwb1_pv2_voltage
+pv2_current_entity: sensor.powmr_inverter_rwb1_pv2_current
+battery_voltage_entity: sensor.powmr_inverter_rwb1_battery_voltage
+battery_soc_entity: sensor.powmr_inverter_rwb1_battery_state_of_charge
+battery_charge_power_entity: sensor.powmr_inverter_rwb1_battery_charge_power
+battery_discharge_power_entity: sensor.powmr_inverter_rwb1_battery_discharge_power
+safety:
+  fault_code_entity: sensor.powmr_inverter_rwb1_fault_code
+daily_energy:
+  load_energy_entity: sensor.powmr_inverter_rwb1_load_total_energy
+  grid_import_entity: sensor.powmr_inverter_rwb1_grid_import_total_energy
+  battery_charge_entity: sensor.powmr_inverter_rwb1_battery_charge_total_energy
+  battery_discharge_entity: sensor.powmr_inverter_rwb1_battery_discharge_total_energy
+  solar_energy_entity: sensor.powmr_inverter_rwb1_pv_total_energy
+bms:
+  bat1_cell_count: 1
+use_log_flow_model: true
