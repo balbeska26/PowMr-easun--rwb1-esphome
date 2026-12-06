@@ -18,21 +18,81 @@ publishes the confirmed read-only telemetry block to Home Assistant. No MAC
 address or inverter-control entity is required.
 The integration is fully universal and ready for both single‑tracker and dual‑tracker PowMr / EASUN inverters with the RWB1‑04 module.
 
-What is ultimately implemented in the ESP32-C3 firmware:
+# PowMr / EASUN RWB1-04 BLE Monitor for ESPHome & Home Assistant
 
-• Full two‑block polling via BLE (0x1195..0x11C7): every 5 seconds with CRC16 verification, no load on the logger buffer, and automatic reconnection.
-• Support for both MPPT controllers:
-• Voltage of the photovoltaic module, current of the photovoltaic module, power of the photovoltaic module (tracker 1)
-• Voltage of the photovoltaic module 2, current of the photovoltaic module 2, power of the photovoltaic module 2 (tracker 2 — on the inverter with one tracker safely shows 0, when connected to the inverter with two trackers turns on automatically)
-• Total power of the photovoltaic module (the total power of both photovoltaic modules, on the basis of which the total energy of the photovoltaic module, the power consumed from the grid, and the solar energy utilization factor are calculated)
-• Full network, load, and battery telemetry + counters for Energy Dashboard:
-	• Network voltage, network frequency, available network power, power consumed from the network, total energy consumed from the network
-	• Output voltage, output frequency, active load power, full load power, load percentage, total load energy
-	• Battery voltage, battery charge level, battery charge/discharge current, battery charge/discharge power, and accumulated energy in kWh
-• Passport parameters and settings from the inverter’s memory:
-	• Rated power, rated apparent power , rated output voltage , rated output current , rated output frequency, rated battery voltage, battery type, number of batteries, mains connection switch, mains connection current setting.
-    The inverter temperature sensor cannot be transmitted via Bluetooth, nor is it accessible in Siseli apps when connected via this technology. Please refrain from requesting its addition.
+A local, **read-only** component for **ESPHome (2026.11+)** that enables the retrieval of full telemetry and configuration settings from **PowMr** and **EASUN** hybrid solar inverters (such as the HVM / VM II 4.2 kW, 6.2 kW, and similar series). It connects directly via Bluetooth Low Energy (BLE) using the standard **RWB1-04** (`SSL_...`) data logger—no SUN WISE cloud or internet connection required.
 
+## Features
+
+- **Fully autonomous operation:** An ESP32 connects directly to the `SSL_...` BLE module, decrypts the traffic (AES-128-CBC + Base64 + Modbus RTU CRC16), and transmits the data to Home Assistant via the Native API.
+- **Dual-block register polling (`0x1195–0x11A9` and `0x11AA–0x11C7`):**
+- Real-time parameters for the grid, solar arrays (`PV1` and `PV2`), battery, and load. 
+- Nominal specifications and current battery charge/discharge settings (Bulk, Float, Low DC Cutoff, Back to Grid, Back to Battery, Equalization, charge currents, battery type, and charging priority).
+- **Smart noise filtering:** Automatically suppresses ADC-induced parasitic signals (converting values ​​`< 5.0 V` to `0.0 V`) on the `PV2` input for single-MPPT inverter models.
+- **Home Assistant Energy Dashboard ready:** The configuration template includes calculated power sensors and cumulative energy meters (kWh) for solar, grid, load, and battery. - **BLE Connection Stability:** Automatic interception and reconnection during GATT timeouts, without causing the ESP-IDF stack to hang.
+
+## Compatible Hardware
+
+- **Inverters:** PowMr / EASUN Power (4.2 kW, 6.2 kW, etc.) equipped with an external Bluetooth/Wi-Fi module, model **RWB1-04** (the device name broadcast over the air begins with `SSL_...`).
+- **Microcontroller:** Any **ESP32** board with BLE support (tested on the **ESP32-C3 SuperMini** using the `esp-idf` framework).
+- **ESPHome Version:** `2026.11.0` or later.
+## Supported sensors for the `rwb1_ble` component
+
+### 1. Real-time telemetry (`0x1195..0x11A9`)
+
+| YAML Key | Description | Units / Format | Register |
+| :--- | :--- | :--- | :--- |
+| `status_code` | Inverter operating mode code | `0..6` | `0x1195` |
+| `status_text` | Textual status (`Power On`, `Standby`, `Line / Grid`, `Battery`, `Bypass`, `Fault`, `Charging`) | Text | `0x1195` |
+| `grid_voltage` | Grid input voltage | `V` | `0x1196` |
+| `grid_frequency` | Grid frequency | `Hz` | `0x1197` |
+| `pv_voltage` | Solar panel voltage `PV1` | `V` | `0x1198` |
+| `pv_current` | Calculated current `PV1` (`PV Power / PV Voltage`) | `A` | calculated |
+| `pv_power` | Solar panel power `PV1` | `W` | `0x1199` |
+| `pv2_voltage` | Solar panel voltage `PV2` (cutoff `< 5 V`) | `V` | `0x11A3` |
+| `pv2_current` | Calculated current `PV2` | `A` | calculated |
+| `pv2_power` | Solar panel power `PV2` | `W` | `0x11A4` |
+| `pv_total_power` | Total power `PV1 + PV2` | `W` | calculated | `W` | calculated |
+| `battery_voltage` | Battery voltage | `V` | `0x119A` |
+| `battery_soc` | Battery State of Charge (SOC) | `%` | `0x119B` |
+| `battery_charge_current` | Battery charge current | `A` | `0x119C` |
+| `battery_discharge_current` | Battery discharge current | `A` | `0x119D` |
+| `output_voltage` | Inverter output voltage | `V` | `0x119E` |
+| `output_frequency` | Inverter output frequency | `Hz` | `0x119F` |
+| `load_apparent_power` | Load apparent power | `VA` | `0x11A0` |
+| `load_active_power` | Load active power | `W` | `0x11A1` |
+| `load_percent` | Inverter load percentage | `%` | `0x11A2` |
+| `fault_code` | Fault/error code | `0..99` | `0x11A7` |
+| `output_source_priority` | Load power source priority code | `0..3` | `0x11A8` |
+| `rated_power` | Inverter rated active power | `W` | `0x11A9` |
+
+### 2. Battery Specifications and Settings (`0x11AA..0x11C7`, Diagnostic)
+
+| YAML Key | Description | Units / Format | Register |
+| :--- | :--- | :--- | :--- |
+| | `nominal_apparent_power` | Nominal apparent power | `VA` | `0x11AA` |
+| `nominal_output_voltage` | Nominal output voltage | `V` | `0x11AB` |
+| `nominal_output_current` | Nominal output current | `A` | `0x11AC` |
+| `nominal_battery_voltage` | Nominal battery system voltage | `V` | `0x11AD` |
+| `nominal_output_frequency` | Nominal output frequency | `Hz` | `0x11AF` |
+| `battery_pieces` | Number of battery cells/units in series | pcs. | `0x11B1` |
+| `grid_connected_switch` | Grid-feed enablement flag | `0 / 1` | `0x11B2` |
+| `charger_source_priority` | Charging priority (`CSO`, `SNU`, `OSO`) | Text | `0x11B9` |
+| `battery_type` | Battery type (`AGM`, `FLD`, `USE`, `LIB`, `LIB-485`) | Text | `0x11BB` |
+| `max_charge_current` | Maximum total battery charge current | `A` | `0x11BD` |
+| `back_to_grid_voltage` | Voltage to switch back to grid (`SBU`) | `V` | `0x11BE` |
+| `max_ac_charge_current` | Maximum battery charge current from grid | `A` | `0x11BF` |
+| `back_to_battery_voltage` | Voltage to switch back to battery (`SBU`) | `V` | `0x11C0` | | `float_charge_voltage` | Float charge voltage | `V` | `0x11C1` |
+| `bulk_charge_voltage` | Bulk charge voltage (`Bulk / CV`) | `V` | `0x11C2` |
+| `low_dc_cutoff_voltage` | Battery discharge cutoff voltage (`Low Cutoff`) | `V` | `0x11C4` |
+| `equalization_voltage` | Battery equalization voltage | `V` | `0x11C5` |
+| `equalization_time` | Battery equalization duration | `min` | `0x11C6` |
+| `grid_connected_current_set` | Grid-feed current limit | `A` | `0x11C7` |
+
+## Notes
+
+- This component operates strictly in **read-only** mode, which ensures the safety of the inverter settings and the stability of the BLE session.
+- Upon initial connection, the ESP32 automatically discovers the datalogger by its name prefix (`SSL_`), so there is no need to specify the MAC address manually.
 ## Quick start
 
 1. In the ESPHome dashboard, create a new ESP32-C3 device. This creates the
