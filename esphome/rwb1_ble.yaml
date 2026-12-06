@@ -47,9 +47,10 @@ ota:
     password: !secret ota_password
 
 external_components:
-  - source: github://balbeska26/PowMr-easun--rwb1-esphome
+  - source:
+      type: local
+      path: github://balbeska26/PowMr-easun--rwb1-esphome
     components: [rwb1_ble]
-    refresh: 1d
 
 esp32_ble_tracker:
   scan_parameters:
@@ -64,6 +65,8 @@ rwb1_ble:
     number: ${activity_led_pin}
     inverted: true
     ignore_strapping_warning: true
+
+  # === Оперативная телеметрия ===
   status_code:
     name: Status Code
     entity_category: diagnostic
@@ -121,12 +124,34 @@ rwb1_ble:
     entity_category: diagnostic
   rated_power:
     name: Rated Power
+
+  # === Паспортные и конфигурационные параметры АКБ и заряда ===
   battery_type:
     name: Battery Type
   battery_pieces:
     name: Battery Pieces
   nominal_battery_voltage:
     name: Nominal Battery Voltage
+  charger_source_priority:
+    name: Charger Source Priority
+  max_charge_current:
+    name: Max Charge Current
+  max_ac_charge_current:
+    name: Max AC Charge Current
+  back_to_grid_voltage:
+    name: Back To Grid Voltage
+  back_to_battery_voltage:
+    name: Back To Battery Voltage
+  float_charge_voltage:
+    name: Float Charge Voltage
+  bulk_charge_voltage:
+    name: Bulk Charge Voltage
+  low_dc_cutoff_voltage:
+    name: Low DC Cutoff Voltage
+  equalization_voltage:
+    name: Equalization Voltage
+  equalization_time:
+    name: Equalization Time
   nominal_output_voltage:
     name: Nominal Output Voltage
   nominal_output_current:
