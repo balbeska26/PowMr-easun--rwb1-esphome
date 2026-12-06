@@ -46,11 +46,10 @@ ota:
   - platform: esphome
     password: !secret ota_password
 
-external_components:
-  - source:
-      type: local
-      path: github://balbeska26/PowMr-easun--rwb1-esphome
+xternal_components:
+  - source: github://balbeska26/PowMr-easun--rwb1-esphome
     components: [rwb1_ble]
+    refresh: 1d 
 
 esp32_ble_tracker:
   scan_parameters:
@@ -66,7 +65,7 @@ rwb1_ble:
     inverted: true
     ignore_strapping_warning: true
 
-  # === Оперативная телеметрия ===
+  # === ГЋГЇГҐГ°Г ГІГЁГўГ­Г Гї ГІГҐГ«ГҐГ¬ГҐГІГ°ГЁГї ===
   status_code:
     name: Status Code
     entity_category: diagnostic
@@ -125,7 +124,7 @@ rwb1_ble:
   rated_power:
     name: Rated Power
 
-  # === Паспортные и конфигурационные параметры АКБ и заряда ===
+  # === ГЏГ Г±ГЇГ®Г°ГІГ­Г»ГҐ ГЁ ГЄГ®Г­ГґГЁГЈГіГ°Г Г¶ГЁГ®Г­Г­Г»ГҐ ГЇГ Г°Г Г¬ГҐГІГ°Г» ГЂГЉГЃ ГЁ Г§Г Г°ГїГ¤Г  ===
   battery_type:
     name: Battery Type
   battery_pieces:
