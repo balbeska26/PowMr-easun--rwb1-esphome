@@ -1,4 +1,4 @@
-"""Read-only EASUN RWB1 Bluetooth telemetry component."""
+﻿"""Read-only EASUN RWB1 Bluetooth telemetry component."""
 
 import os
 
@@ -12,6 +12,7 @@ from esphome.const import (
     DEVICE_CLASS_APPARENT_POWER,
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_CURRENT,
+    DEVICE_CLASS_DURATION,
     DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_FREQUENCY,
     DEVICE_CLASS_POWER,
@@ -23,6 +24,7 @@ from esphome.const import (
     UNIT_AMPERE,
     UNIT_CELSIUS,
     UNIT_HERTZ,
+    UNIT_MINUTE,
     UNIT_PERCENT,
     UNIT_VOLT,
     UNIT_WATT,
@@ -55,6 +57,16 @@ CONF_BATTERY_DISCHARGE_CURRENT = "battery_discharge_current"
 CONF_BATTERY_TYPE = "battery_type"
 CONF_BATTERY_PIECES = "battery_pieces"
 CONF_NOMINAL_BATTERY_VOLTAGE = "nominal_battery_voltage"
+CONF_CHARGER_SOURCE_PRIORITY = "charger_source_priority"
+CONF_MAX_CHARGE_CURRENT = "max_charge_current"
+CONF_MAX_AC_CHARGE_CURRENT = "max_ac_charge_current"
+CONF_BACK_TO_GRID_VOLTAGE = "back_to_grid_voltage"
+CONF_BACK_TO_BATTERY_VOLTAGE = "back_to_battery_voltage"
+CONF_FLOAT_CHARGE_VOLTAGE = "float_charge_voltage"
+CONF_BULK_CHARGE_VOLTAGE = "bulk_charge_voltage"
+CONF_LOW_DC_CUTOFF_VOLTAGE = "low_dc_cutoff_voltage"
+CONF_EQUALIZATION_VOLTAGE = "equalization_voltage"
+CONF_EQUALIZATION_TIME = "equalization_time"
 CONF_OUTPUT_VOLTAGE = "output_voltage"
 CONF_OUTPUT_FREQUENCY = "output_frequency"
 CONF_LOAD_APPARENT_POWER = "load_apparent_power"
@@ -79,6 +91,17 @@ def measurement(unit, device_class=None, accuracy_decimals=0):
         unit_of_measurement=unit,
         accuracy_decimals=accuracy_decimals,
         state_class=STATE_CLASS_MEASUREMENT,
+    )
+    if device_class is not None:
+        kwargs["device_class"] = device_class
+    return sensor.sensor_schema(**kwargs)
+
+
+def diag_sensor(unit, device_class=None, accuracy_decimals=0):
+    kwargs = dict(
+        unit_of_measurement=unit,
+        accuracy_decimals=accuracy_decimals,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
     )
     if device_class is not None:
         kwargs["device_class"] = device_class
@@ -125,15 +148,16 @@ SENSORS = {
         sensor.sensor_schema(accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
         "set_battery_pieces_sensor",
     ),
-    CONF_NOMINAL_BATTERY_VOLTAGE: (
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_VOLT,
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_VOLTAGE,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_nominal_battery_voltage_sensor",
-    ),
+    CONF_NOMINAL_BATTERY_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_nominal_battery_voltage_sensor"),
+    CONF_MAX_CHARGE_CURRENT: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 0), "set_max_charge_current_sensor"),
+    CONF_MAX_AC_CHARGE_CURRENT: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 0), "set_max_ac_charge_current_sensor"),
+    CONF_BACK_TO_GRID_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_back_to_grid_voltage_sensor"),
+    CONF_BACK_TO_BATTERY_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_back_to_battery_voltage_sensor"),
+    CONF_FLOAT_CHARGE_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_float_charge_voltage_sensor"),
+    CONF_BULK_CHARGE_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_bulk_charge_voltage_sensor"),
+    CONF_LOW_DC_CUTOFF_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_low_dc_cutoff_voltage_sensor"),
+    CONF_EQUALIZATION_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_equalization_voltage_sensor"),
+    CONF_EQUALIZATION_TIME: (diag_sensor(UNIT_MINUTE, DEVICE_CLASS_DURATION, 0), "set_equalization_time_sensor"),
     CONF_OUTPUT_VOLTAGE: (measurement(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_output_voltage_sensor"),
     CONF_OUTPUT_FREQUENCY: (measurement(UNIT_HERTZ, DEVICE_CLASS_FREQUENCY, 1), "set_output_frequency_sensor"),
     CONF_LOAD_APPARENT_POWER: (measurement("VA", DEVICE_CLASS_APPARENT_POWER), "set_load_apparent_power_sensor"),
@@ -149,55 +173,15 @@ SENSORS = {
         "set_output_source_priority_sensor",
     ),
     CONF_RATED_POWER: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_rated_power_sensor"),
-    CONF_NOMINAL_OUTPUT_VOLTAGE: (
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_VOLT,
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_VOLTAGE,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_nominal_output_voltage_sensor",
-    ),
-    CONF_NOMINAL_OUTPUT_CURRENT: (
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_AMPERE,
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_CURRENT,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_nominal_output_current_sensor",
-    ),
-    CONF_NOMINAL_OUTPUT_FREQUENCY: (
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_HERTZ,
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_FREQUENCY,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_nominal_output_frequency_sensor",
-    ),
-    CONF_NOMINAL_APPARENT_POWER: (
-        sensor.sensor_schema(
-            unit_of_measurement="VA",
-            accuracy_decimals=0,
-            device_class=DEVICE_CLASS_APPARENT_POWER,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_nominal_apparent_power_sensor",
-    ),
+    CONF_NOMINAL_OUTPUT_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_nominal_output_voltage_sensor"),
+    CONF_NOMINAL_OUTPUT_CURRENT: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_nominal_output_current_sensor"),
+    CONF_NOMINAL_OUTPUT_FREQUENCY: (diag_sensor(UNIT_HERTZ, DEVICE_CLASS_FREQUENCY, 1), "set_nominal_output_frequency_sensor"),
+    CONF_NOMINAL_APPARENT_POWER: (diag_sensor("VA", DEVICE_CLASS_APPARENT_POWER, 0), "set_nominal_apparent_power_sensor"),
     CONF_GRID_CONNECTED_SWITCH: (
         sensor.sensor_schema(accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
         "set_grid_connected_switch_sensor",
     ),
-    CONF_GRID_CONNECTED_CURRENT_SET: (
-        sensor.sensor_schema(
-            unit_of_measurement=UNIT_AMPERE,
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_CURRENT,
-            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-        ),
-        "set_grid_connected_current_set_sensor",
-    ),
+    CONF_GRID_CONNECTED_CURRENT_SET: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_grid_connected_current_set_sensor"),
     CONF_LAST_TELEMETRY: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_last_telemetry_sensor"),
 }
 def validate_identity(config):
@@ -222,6 +206,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ACTIVITY_LED): pins.gpio_output_pin_schema,
             cv.Optional(CONF_STATUS_TEXT): text_sensor.text_sensor_schema(),
             cv.Optional(CONF_BATTERY_TYPE): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+            cv.Optional(CONF_CHARGER_SOURCE_PRIORITY): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
             **{cv.Optional(key): schema for key, (schema, _setter) in SENSORS.items()},
@@ -259,6 +246,10 @@ async def to_code(config):
     if CONF_BATTERY_TYPE in config:
         sens = await text_sensor.new_text_sensor(config[CONF_BATTERY_TYPE])
         cg.add(var.set_battery_type_sensor(sens))
+
+    if CONF_CHARGER_SOURCE_PRIORITY in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_CHARGER_SOURCE_PRIORITY])
+        cg.add(var.set_charger_source_priority_sensor(sens))
 
     for key, (_schema, setter) in SENSORS.items():
         if key in config:

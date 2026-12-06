@@ -50,6 +50,18 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void set_battery_type_sensor(text_sensor::TextSensor *sensor) { this->battery_type_sensor_ = sensor; }
   void set_battery_pieces_sensor(sensor::Sensor *sensor) { this->battery_pieces_sensor_ = sensor; }
   void set_nominal_battery_voltage_sensor(sensor::Sensor *sensor) { this->nominal_battery_voltage_sensor_ = sensor; }
+  void set_charger_source_priority_sensor(text_sensor::TextSensor *sensor) {
+    this->charger_source_priority_sensor_ = sensor;
+  }
+  void set_max_charge_current_sensor(sensor::Sensor *sensor) { this->max_charge_current_sensor_ = sensor; }
+  void set_max_ac_charge_current_sensor(sensor::Sensor *sensor) { this->max_ac_charge_current_sensor_ = sensor; }
+  void set_back_to_grid_voltage_sensor(sensor::Sensor *sensor) { this->back_to_grid_voltage_sensor_ = sensor; }
+  void set_back_to_battery_voltage_sensor(sensor::Sensor *sensor) { this->back_to_battery_voltage_sensor_ = sensor; }
+  void set_float_charge_voltage_sensor(sensor::Sensor *sensor) { this->float_charge_voltage_sensor_ = sensor; }
+  void set_bulk_charge_voltage_sensor(sensor::Sensor *sensor) { this->bulk_charge_voltage_sensor_ = sensor; }
+  void set_low_dc_cutoff_voltage_sensor(sensor::Sensor *sensor) { this->low_dc_cutoff_voltage_sensor_ = sensor; }
+  void set_equalization_voltage_sensor(sensor::Sensor *sensor) { this->equalization_voltage_sensor_ = sensor; }
+  void set_equalization_time_sensor(sensor::Sensor *sensor) { this->equalization_time_sensor_ = sensor; }
   void set_output_voltage_sensor(sensor::Sensor *sensor) { this->output_voltage_sensor_ = sensor; }
   void set_output_frequency_sensor(sensor::Sensor *sensor) { this->output_frequency_sensor_ = sensor; }
   void set_load_apparent_power_sensor(sensor::Sensor *sensor) { this->load_apparent_power_sensor_ = sensor; }
@@ -77,6 +89,7 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void blink_activity_();
   static std::string status_code_to_string_(uint16_t code);
   static std::string battery_type_to_string_(uint16_t code);
+  static std::string charger_priority_to_string_(uint16_t code);
   static uint16_t crc16_modbus_(const uint8_t *data, size_t length);
   static bool hex_to_bytes_(const std::string &hex, std::vector<uint8_t> &out);
 
@@ -118,6 +131,16 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   text_sensor::TextSensor *battery_type_sensor_{nullptr};
   sensor::Sensor *battery_pieces_sensor_{nullptr};
   sensor::Sensor *nominal_battery_voltage_sensor_{nullptr};
+  text_sensor::TextSensor *charger_source_priority_sensor_{nullptr};
+  sensor::Sensor *max_charge_current_sensor_{nullptr};
+  sensor::Sensor *max_ac_charge_current_sensor_{nullptr};
+  sensor::Sensor *back_to_grid_voltage_sensor_{nullptr};
+  sensor::Sensor *back_to_battery_voltage_sensor_{nullptr};
+  sensor::Sensor *float_charge_voltage_sensor_{nullptr};
+  sensor::Sensor *bulk_charge_voltage_sensor_{nullptr};
+  sensor::Sensor *low_dc_cutoff_voltage_sensor_{nullptr};
+  sensor::Sensor *equalization_voltage_sensor_{nullptr};
+  sensor::Sensor *equalization_time_sensor_{nullptr};
   sensor::Sensor *output_voltage_sensor_{nullptr};
   sensor::Sensor *output_frequency_sensor_{nullptr};
   sensor::Sensor *load_apparent_power_sensor_{nullptr};
