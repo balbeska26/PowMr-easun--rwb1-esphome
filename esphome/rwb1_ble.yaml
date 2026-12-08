@@ -49,7 +49,7 @@ ota:
 external_components:
   - source: github://balbeska26/PowMr-easun--rwb1-esphome
     components: [rwb1_ble]
-    refresh: 1d 
+    refresh: 1d
 
 esp32_ble_tracker:
   scan_parameters:
@@ -57,6 +57,7 @@ esp32_ble_tracker:
     window: 30ms
     active: false
     continuous: false
+
 rwb1_ble:
   dtu_id: !secret rwb1_dtu_id
   update_interval: ${update_interval}
@@ -65,7 +66,7 @@ rwb1_ble:
     inverted: true
     ignore_strapping_warning: true
 
-  # === ГЋГЇГҐГ°Г ГІГЁГўГ­Г Гї ГІГҐГ«ГҐГ¬ГҐГІГ°ГЁГї ===
+  # === Оперативная телеметрия (блок 4501–4521) ===
   status_code:
     name: Status Code
     entity_category: diagnostic
@@ -124,7 +125,7 @@ rwb1_ble:
   rated_power:
     name: Rated Power
 
-  # === ГЏГ Г±ГЇГ®Г°ГІГ­Г»ГҐ ГЁ ГЄГ®Г­ГґГЁГЈГіГ°Г Г¶ГЁГ®Г­Г­Г»ГҐ ГЇГ Г°Г Г¬ГҐГІГ°Г» ГЂГЉГЃ ГЁ Г§Г Г°ГїГ¤Г  ===
+  # === Паспортные и конфигурационные параметры (блок 4522–4551) ===
   battery_type:
     name: Battery Type
   battery_pieces:
@@ -151,6 +152,9 @@ rwb1_ble:
     name: Equalization Voltage
   equalization_time:
     name: Equalization Time
+  equalization_timeout:
+    name: Equalization Timeout
+    entity_category: diagnostic
   nominal_output_voltage:
     name: Nominal Output Voltage
   nominal_output_current:
@@ -161,8 +165,25 @@ rwb1_ble:
     name: Nominal Apparent Power
   grid_connected_switch:
     name: Grid Connected Switch
-  grid_connected_current_set:
-    name: Grid Connected Current Set
+  # grid_connected_current_set — write-only, в Modbus не отдаётся
+
+  # === Блок 4552–4557 ===
+  inverter_temperature:
+    name: Max NTC Temperature
+  equalization_interval:
+    name: Equalization Interval
+    entity_category: diagnostic
+  charger_status:
+    name: Charger Status
+    entity_category: diagnostic
+  binary_on_battery:
+    name: On Battery
+  binary_ac_active:
+    name: AC Active
+  binary_load_enabled:
+    name: Load Enabled
+
+# === Шаблонные бинарные сенсоры ===
 binary_sensor:
   - platform: template
     name: "Grid Available"

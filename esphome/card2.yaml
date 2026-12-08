@@ -12,10 +12,12 @@ cards:
         name: Ток заряда
       - entity: sensor.powmr_inverter_rwb1_battery_discharge_current
         name: Ток разряда
-      - entity: sensor.powmr_inverter_rwb1_battery_type
+      - entity: text_sensor.powmr_inverter_rwb1_battery_type
         name: Тип АКБ
-      - entity: sensor.powmr_inverter_rwb1_charger_source_priority
+      - entity: text_sensor.powmr_inverter_rwb1_charger_source_priority
         name: Приоритет зарядки
+      - entity: text_sensor.powmr_inverter_rwb1_charger_status
+        name: Статус зарядки
       - entity: sensor.powmr_inverter_rwb1_max_charge_current
         name: Макс. общий ток заряда
       - entity: sensor.powmr_inverter_rwb1_max_ac_charge_current
@@ -34,6 +36,10 @@ cards:
         name: Напряжение выравнивания
       - entity: sensor.powmr_inverter_rwb1_equalization_time
         name: Время выравнивания
+      - entity: sensor.powmr_inverter_rwb1_equalization_timeout
+        name: Таймаут выравнивания
+      - entity: sensor.powmr_inverter_rwb1_equalization_interval
+        name: Интервал выравнивания
 
   - type: entities
     title: ?? Счётчики энергии и ESP32
@@ -49,6 +55,9 @@ cards:
         name: Заряжено в АКБ (Всего)
       - entity: sensor.powmr_inverter_rwb1_battery_discharge_total_energy
         name: Разряжено из АКБ (Всего)
+      - entity: sensor.powmr_inverter_rwb1_max_ntc_temperature
+        name: Температура NTC инвертора
+        icon: mdi:thermometer
       - entity: sensor.powmr_inverter_rwb1_wifi_signal
         name: Сигнал Wi-Fi
       - entity: sensor.powmr_inverter_rwb1_esp32_temperature

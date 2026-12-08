@@ -4,14 +4,23 @@ cards:
     title: ? PowMr 4.2 kW — Статус
     show_header_toggle: false
     entities:
-      - entity: sensor.powmr_inverter_rwb1_inverter_status
+      - entity: text_sensor.powmr_inverter_rwb1_inverter_status
         name: Режим работы
         icon: mdi:solar-power-variant
-      - entity: sensor.powmr_inverter_rwb1_fault_description
+      - entity: text_sensor.powmr_inverter_rwb1_fault_description
         name: Состояние ошибок
         icon: mdi:alert-circle-check-outline
       - entity: binary_sensor.powmr_inverter_rwb1_grid_available
         name: Внешняя сеть 220В
+      - entity: binary_sensor.powmr_inverter_rwb1_ac_active
+        name: Сеть активна
+        icon: mdi:power-plug
+      - entity: binary_sensor.powmr_inverter_rwb1_on_battery
+        name: Работа от АКБ
+        icon: mdi:battery-charging
+      - entity: binary_sensor.powmr_inverter_rwb1_load_enabled
+        name: Выход включён
+        icon: mdi:power
       - entity: sensor.powmr_inverter_rwb1_solar_coverage
         name: Покрытие нагрузки солнцем
 
