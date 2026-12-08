@@ -3,7 +3,14 @@
 import os
 
 import esphome.codegen as cg
-from esphome.components import esp32_ble, esp32_ble_client, esp32_ble_tracker, sensor, text_sensor
+from esphome.components import (
+    esp32_ble,
+    esp32_ble_client,
+    esp32_ble_tracker,
+    sensor,
+    text_sensor,
+    binary_sensor,
+)
 from esphome.components.esp32_ble import BTLoggers
 import esphome.config_validation as cv
 from esphome.const import (
@@ -31,7 +38,7 @@ from esphome.const import (
 )
 from esphome import pins
 
-AUTO_LOAD = ["esp32_ble_client", "sensor", "text_sensor"]
+AUTO_LOAD = ["esp32_ble_client", "sensor", "text_sensor", "binary_sensor"]
 DEPENDENCIES = ["esp32", "esp32_ble_tracker"]
 CODEOWNERS = []
 
@@ -84,8 +91,18 @@ CONF_GRID_CONNECTED_SWITCH = "grid_connected_switch"
 CONF_GRID_CONNECTED_CURRENT_SET = "grid_connected_current_set"
 CONF_LAST_TELEMETRY = "last_telemetry"
 
+# НОВЫЕ КОНСТАНТЫ
+CONF_EQUALIZATION_INTERVAL = "equalization_interval"
+CONF_EQUALIZATION_TIMEOUT = "equalization_timeout"
+CONF_CHARGER_STATUS = "charger_status"
+CONF_BINARY_ON_BATTERY = "binary_on_battery"
+CONF_BINARY_AC_ACTIVE = "binary_ac_active"
+CONF_BINARY_LOAD_ENABLED = "binary_load_enabled"
+
 rwb1_ns = cg.esphome_ns.namespace("rwb1_ble")
 RWB1BLE = rwb1_ns.class_("RWB1BLE", esp32_ble_client.BLEClientBase)
+
+
 def measurement(unit, device_class=None, accuracy_decimals=0):
     kwargs = dict(
         unit_of_measurement=unit,
@@ -183,7 +200,12 @@ SENSORS = {
     ),
     CONF_GRID_CONNECTED_CURRENT_SET: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_grid_connected_current_set_sensor"),
     CONF_LAST_TELEMETRY: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_last_telemetry_sensor"),
+    # НОВЫЕ
+    CONF_EQUALIZATION_INTERVAL: (diag_sensor("d", None, 0), "set_equalization_interval_sensor"),
+    CONF_EQUALIZATION_TIMEOUT: (diag_sensor(UNIT_MINUTE, DEVICE_CLASS_DURATION, 0), "set_equalization_timeout_sensor"),
 }
+
+
 def validate_identity(config):
     if CONF_DTU_ID not in config and not os.environ.get("RWB1_AES_KEY_HEX"):
         raise cv.Invalid("dtu_id is required")
@@ -210,6 +232,18 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_CHARGER_SOURCE_PRIORITY): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+            cv.Optional(CONF_CHARGER_STATUS): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+            cv.Optional(CONF_BINARY_ON_BATTERY): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_POWER
+            ),
+            cv.Optional(CONF_BINARY_AC_ACTIVE): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_POWER
+            ),
+            cv.Optional(CONF_BINARY_LOAD_ENABLED): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_POWER
             ),
             **{cv.Optional(key): schema for key, (schema, _setter) in SENSORS.items()},
         }
@@ -250,6 +284,20 @@ async def to_code(config):
     if CONF_CHARGER_SOURCE_PRIORITY in config:
         sens = await text_sensor.new_text_sensor(config[CONF_CHARGER_SOURCE_PRIORITY])
         cg.add(var.set_charger_source_priority_sensor(sens))
+
+    if CONF_CHARGER_STATUS in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_CHARGER_STATUS])
+        cg.add(var.set_charger_status_sensor(sens))
+
+    if CONF_BINARY_ON_BATTERY in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_ON_BATTERY])
+        cg.add(var.set_binary_on_battery_sensor(sens))
+    if CONF_BINARY_AC_ACTIVE in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_AC_ACTIVE])
+        cg.add(var.set_binary_ac_active_sensor(sens))
+    if CONF_BINARY_LOAD_ENABLED in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_LOAD_ENABLED])
+        cg.add(var.set_binary_load_enabled_sensor(sens))
 
     for key, (_schema, setter) in SENSORS.items():
         if key in config:

@@ -3,6 +3,7 @@
 #include "esphome/components/esp32_ble_client/ble_client_base.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/core/component.h"
 #include "esphome/core/gpio.h"
 
@@ -23,11 +24,11 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   bool gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                            esp_ble_gattc_cb_param_t *param) override;
 
+  // --- ñóùåñòâóþùèå ñåòòåðû ---
   void set_dtu_id(const std::string &dtu_id) { this->dtu_id_ = dtu_id; }
   void set_key_hex(const std::string &key_hex);
   void set_update_interval(uint32_t interval) { this->update_interval_ = interval; }
   void set_activity_led(InternalGPIOPin *pin) { this->activity_led_ = pin; }
-
   void set_status_sensor(sensor::Sensor *sensor) { this->status_sensor_ = sensor; }
   void set_status_text_sensor(text_sensor::TextSensor *sensor) { this->status_text_sensor_ = sensor; }
   void set_grid_voltage_sensor(sensor::Sensor *sensor) { this->grid_voltage_sensor_ = sensor; }
@@ -80,6 +81,17 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
     this->grid_connected_current_set_sensor_ = sensor;
   }
   void set_last_telemetry_sensor(sensor::Sensor *sensor) { this->last_telemetry_sensor_ = sensor; }
+
+  // --- ÍÎÂÛÅ ÑÅÒÒÅÐÛ ---
+  void set_equalization_interval_sensor(sensor::Sensor *sensor) { this->equalization_interval_sensor_ = sensor; }
+  void set_equalization_timeout_sensor(sensor::Sensor *sensor) { this->equalization_timeout_sensor_ = sensor; }
+  void set_charger_status_sensor(text_sensor::TextSensor *sensor) { this->charger_status_sensor_ = sensor; }
+  void set_binary_on_battery_sensor(binary_sensor::BinarySensor *sensor) { this->binary_on_battery_sensor_ = sensor; }
+  void set_binary_ac_active_sensor(binary_sensor::BinarySensor *sensor) { this->binary_ac_active_sensor_ = sensor; }
+  void set_binary_load_enabled_sensor(binary_sensor::BinarySensor *sensor) {
+    this->binary_load_enabled_sensor_ = sensor;
+  }
+
  protected:
   bool prepare_request_();
   void send_next_fragment_();
@@ -90,8 +102,13 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   static std::string status_code_to_string_(uint16_t code);
   static std::string battery_type_to_string_(uint16_t code);
   static std::string charger_priority_to_string_(uint16_t code);
+  static std::string charger_status_to_string_(uint16_t code);
   static uint16_t crc16_modbus_(const uint8_t *data, size_t length);
   static bool hex_to_bytes_(const std::string &hex, std::vector<uint8_t> &out);
+
+  void publish_block_4501_(const uint16_t *w, size_t count);
+  void publish_block_4522_(const uint16_t *w, size_t count);
+  void publish_block_4552_(const uint16_t *w, size_t count);
 
   std::string dtu_id_;
   std::array<uint8_t, 16> key_{};
@@ -104,6 +121,7 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   bool notify_registered_{false};
   bool request_pending_{false};
   uint8_t timeout_count_{0};
+  uint8_t poll_block_index_{0};
 
   std::vector<std::vector<uint8_t>> tx_fragments_;
   size_t tx_index_{0};
@@ -157,6 +175,13 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   sensor::Sensor *grid_connected_switch_sensor_{nullptr};
   sensor::Sensor *grid_connected_current_set_sensor_{nullptr};
   sensor::Sensor *last_telemetry_sensor_{nullptr};
+
+  sensor::Sensor *equalization_interval_sensor_{nullptr};
+  sensor::Sensor *equalization_timeout_sensor_{nullptr};
+  text_sensor::TextSensor *charger_status_sensor_{nullptr};
+  binary_sensor::BinarySensor *binary_on_battery_sensor_{nullptr};
+  binary_sensor::BinarySensor *binary_ac_active_sensor_{nullptr};
+  binary_sensor::BinarySensor *binary_load_enabled_sensor_{nullptr};
 };
 
 }  // namespace esphome::rwb1_ble

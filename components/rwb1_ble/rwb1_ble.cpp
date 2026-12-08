@@ -20,6 +20,18 @@ static constexpr uint16_t SERVICE_UUID = 0xFEE7;
 static constexpr uint16_t WRITE_UUID = 0xFED5;
 static constexpr uint16_t INDICATE_UUID = 0xFED6;
 
+// Три последовательных блока опроса
+struct PollBlock {
+  uint16_t start;
+  uint16_t count;
+};
+static constexpr PollBlock POLL_BLOCKS[3] = {
+    {0x1195, 21},  // 4501–4521 оперативная телеметрия
+    {0x11AA, 30},  // 4522–4551 паспортные/конфигурационные параметры
+    {0x11C8,  6},  // 4552–4557 interval, flags, charger_status, temperature
+};
+static constexpr size_t POLL_BLOCK_COUNT = sizeof(POLL_BLOCKS) / sizeof(POLL_BLOCKS[0]);
+
 void RWB1BLE::setup() {
   BLEClientBase::setup();
   if (this->activity_led_ != nullptr) {
@@ -89,6 +101,7 @@ void RWB1BLE::loop() {
       this->send_next_fragment_();
   }
 }
+
 bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                                   esp_ble_gattc_cb_param_t *param) {
   if (!BLEClientBase::gattc_event_handler(event, gattc_if, param))
@@ -111,6 +124,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       if (status != ESP_OK) {
         ESP_LOGE(TAG, "Failed to enable indications, status=%d", status);
         this->status_set_error();
+        this->disconnect();
       }
       break;
     }
@@ -146,6 +160,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       this->write_handle_ = 0;
       this->indicate_handle_ = 0;
       this->rx_fragments_.clear();
+      this->poll_block_index_ = 0;
       break;
     default:
       break;
@@ -166,22 +181,16 @@ bool RWB1BLE::prepare_request_() {
   }
   cmd_no[4] = '\0';
 
-  static uint8_t poll_block = 0;
+  const PollBlock &blk = POLL_BLOCKS[this->poll_block_index_];
+  this->poll_block_index_ = static_cast<uint8_t>((this->poll_block_index_ + 1) % POLL_BLOCK_COUNT);
+
   uint8_t raw_req[6];
   raw_req[0] = 0x05;
   raw_req[1] = 0x03;
-  if (poll_block == 0) {
-    raw_req[2] = 0x11;
-    raw_req[3] = 0x95;
-    raw_req[4] = 0x00;
-    raw_req[5] = 0x15;
-  } else {
-    raw_req[2] = 0x11;
-    raw_req[3] = 0xAA;
-    raw_req[4] = 0x00;
-    raw_req[5] = 0x1E;
-  }
-  poll_block = (poll_block + 1) % 2;
+  raw_req[2] = static_cast<uint8_t>((blk.start >> 8) & 0xFF);
+  raw_req[3] = static_cast<uint8_t>(blk.start & 0xFF);
+  raw_req[4] = static_cast<uint8_t>((blk.count >> 8) & 0xFF);
+  raw_req[5] = static_cast<uint8_t>(blk.count & 0xFF);
 
   const uint16_t crc = this->crc16_modbus_(raw_req, 6);
   char req_hex[17];
@@ -242,6 +251,7 @@ bool RWB1BLE::prepare_request_() {
   this->request_started_ = millis();
   return true;
 }
+
 void RWB1BLE::send_next_fragment_() {
   if (!this->request_pending_ || this->tx_index_ >= this->tx_fragments_.size())
     return;
@@ -333,70 +343,46 @@ bool RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message, std::vector
     return false;
   return this->hex_to_bytes_(json.substr(value_start, end - value_start), frame);
 }
+
 bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
-  if (frame.size() == 65 && frame[0] == 0x05 && frame[1] == 0x03 && frame[2] == 60) {
-    const uint16_t expected_crc = frame[63] | (static_cast<uint16_t>(frame[64]) << 8);
-    if (this->crc16_modbus_(frame.data(), 63) != expected_crc)
-      return false;
-
-    std::array<uint16_t, 30> w{};
-    for (size_t i = 0; i < w.size(); i++)
-      w[i] = frame[3 + i * 2] | (static_cast<uint16_t>(frame[4 + i * 2]) << 8);
-
-    if (this->nominal_apparent_power_sensor_ != nullptr)
-      this->nominal_apparent_power_sensor_->publish_state(w[0]);
-    if (this->nominal_output_voltage_sensor_ != nullptr)
-      this->nominal_output_voltage_sensor_->publish_state(w[1]);
-    if (this->nominal_output_current_sensor_ != nullptr)
-      this->nominal_output_current_sensor_->publish_state(w[2]);
-    if (this->nominal_battery_voltage_sensor_ != nullptr)
-      this->nominal_battery_voltage_sensor_->publish_state(w[3] * 0.1f);
-    if (this->nominal_output_frequency_sensor_ != nullptr)
-      this->nominal_output_frequency_sensor_->publish_state(w[5] * 0.1f);
-    if (this->battery_pieces_sensor_ != nullptr)
-      this->battery_pieces_sensor_->publish_state(w[7]);
-    if (this->grid_connected_switch_sensor_ != nullptr)
-      this->grid_connected_switch_sensor_->publish_state(w[8] & 0xFF);
-    if (this->charger_source_priority_sensor_ != nullptr)
-      this->charger_source_priority_sensor_->publish_state(this->charger_priority_to_string_(w[15]));
-    if (this->battery_type_sensor_ != nullptr)
-      this->battery_type_sensor_->publish_state(this->battery_type_to_string_(w[17]));
-    if (this->max_charge_current_sensor_ != nullptr)
-      this->max_charge_current_sensor_->publish_state(w[19]);
-    if (this->back_to_grid_voltage_sensor_ != nullptr)
-      this->back_to_grid_voltage_sensor_->publish_state(w[20] * 0.1f);
-    if (this->max_ac_charge_current_sensor_ != nullptr)
-      this->max_ac_charge_current_sensor_->publish_state(w[21]);
-    if (this->back_to_battery_voltage_sensor_ != nullptr)
-      this->back_to_battery_voltage_sensor_->publish_state(w[22] * 0.1f);
-    if (this->float_charge_voltage_sensor_ != nullptr)
-      this->float_charge_voltage_sensor_->publish_state(w[23] * 0.1f);
-    if (this->bulk_charge_voltage_sensor_ != nullptr)
-      this->bulk_charge_voltage_sensor_->publish_state(w[24] * 0.1f);
-    if (this->low_dc_cutoff_voltage_sensor_ != nullptr)
-      this->low_dc_cutoff_voltage_sensor_->publish_state(w[26] * 0.1f);
-    if (this->equalization_voltage_sensor_ != nullptr)
-      this->equalization_voltage_sensor_->publish_state(w[27] * 0.1f);
-    if (this->equalization_time_sensor_ != nullptr)
-      this->equalization_time_sensor_->publish_state(w[28]);
-    if (this->grid_connected_current_set_sensor_ != nullptr)
-      this->grid_connected_current_set_sensor_->publish_state(w[29] * 0.1f);
-
-    return true;
-  }
-
-  if (frame.size() != 47 || frame[0] != 0x05 || frame[1] != 0x03 || frame[2] != 42)
+  if (frame.size() < 5 || frame[0] != 0x05 || frame[1] != 0x03)
     return false;
-  const uint16_t expected_crc = frame[45] | (static_cast<uint16_t>(frame[46]) << 8);
-  if (this->crc16_modbus_(frame.data(), 45) != expected_crc)
+  const uint16_t expected_crc = frame[frame.size() - 2] | (static_cast<uint16_t>(frame[frame.size() - 1]) << 8);
+  if (this->crc16_modbus_(frame.data(), frame.size() - 2) != expected_crc)
     return false;
 
-  std::array<uint16_t, 21> words{};
-  for (size_t i = 0; i < words.size(); i++)
+  const uint8_t byte_count = frame[2];
+  const size_t reg_count = byte_count / 2;
+
+  std::vector<uint16_t> words(reg_count);
+  for (size_t i = 0; i < reg_count; i++)
     words[i] = frame[3 + i * 2] | (static_cast<uint16_t>(frame[4 + i * 2]) << 8);
 
+  switch (reg_count) {
+    case 21:
+      this->publish_block_4501_(words.data(), reg_count);
+      return true;
+    case 30:
+      this->publish_block_4522_(words.data(), reg_count);
+      return true;
+    case 6:
+      this->publish_block_4552_(words.data(), reg_count);
+      return true;
+    default:
+      ESP_LOGW(TAG, "Unexpected register count: %u", static_cast<unsigned>(reg_count));
+      return false;
+  }
+}
+
+// Блок 4501–4521 (21 регистр) — оперативная телеметрия
+void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
+  if (count < 21)
+    return;
   const float pv1_v = (words[3] * 0.1f) < 5.0f ? 0.0f : (words[3] * 0.1f);
   const float pv2_v = (words[14] * 0.1f) < 5.0f ? 0.0f : (words[14] * 0.1f);
+
+  // ДИАГНОСТИКА: неизвестные слова w[16], w[17]
+  ESP_LOGD(TAG, "RAW 4501-4521 unknown: w[16]=%u, w[17]=%u", words[16], words[17]);
 
   if (this->status_sensor_ != nullptr) this->status_sensor_->publish_state(words[0]);
   if (this->status_text_sensor_ != nullptr)
@@ -432,8 +418,91 @@ bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
     this->output_source_priority_sensor_->publish_state(words[19]);
   if (this->rated_power_sensor_ != nullptr) this->rated_power_sensor_->publish_state(words[20]);
   if (this->last_telemetry_sensor_ != nullptr) this->last_telemetry_sensor_->publish_state(words[20]);
+}
 
-  return true;
+// Блок 4522–4551 (30 регистров) — паспортные/конфигурационные параметры
+void RWB1BLE::publish_block_4522_(const uint16_t *w, size_t count) {
+  if (count < 30)
+    return;
+
+  if (this->nominal_apparent_power_sensor_ != nullptr)
+    this->nominal_apparent_power_sensor_->publish_state(w[0]);
+  if (this->nominal_output_voltage_sensor_ != nullptr)
+    this->nominal_output_voltage_sensor_->publish_state(w[1]);
+  if (this->nominal_output_current_sensor_ != nullptr)
+    this->nominal_output_current_sensor_->publish_state(w[2]);
+  if (this->nominal_battery_voltage_sensor_ != nullptr)
+    this->nominal_battery_voltage_sensor_->publish_state(w[3] * 0.1f);
+  if (this->nominal_output_frequency_sensor_ != nullptr)
+    this->nominal_output_frequency_sensor_->publish_state(w[5] * 0.1f);
+  if (this->battery_pieces_sensor_ != nullptr)
+    this->battery_pieces_sensor_->publish_state(w[7]);
+  // Grid Connected Switch: бит 0x0100 в w[8] = реле включено
+  if (this->grid_connected_switch_sensor_ != nullptr)
+    this->grid_connected_switch_sensor_->publish_state((w[8] & 0x0100) ? 1.0f : 0.0f);
+  if (this->charger_source_priority_sensor_ != nullptr)
+    this->charger_source_priority_sensor_->publish_state(this->charger_priority_to_string_(w[15]));
+  if (this->battery_type_sensor_ != nullptr)
+    this->battery_type_sensor_->publish_state(this->battery_type_to_string_(w[17]));
+  if (this->max_charge_current_sensor_ != nullptr)
+    this->max_charge_current_sensor_->publish_state(w[19]);
+  if (this->max_ac_charge_current_sensor_ != nullptr)
+    this->max_ac_charge_current_sensor_->publish_state(w[21]);
+  if (this->back_to_grid_voltage_sensor_ != nullptr)
+    this->back_to_grid_voltage_sensor_->publish_state(w[22] * 0.1f);
+  if (this->back_to_battery_voltage_sensor_ != nullptr)
+    this->back_to_battery_voltage_sensor_->publish_state(w[23] * 0.1f);
+  if (this->bulk_charge_voltage_sensor_ != nullptr)
+    this->bulk_charge_voltage_sensor_->publish_state(w[24] * 0.1f);
+  if (this->float_charge_voltage_sensor_ != nullptr)
+    this->float_charge_voltage_sensor_->publish_state(w[25] * 0.1f);
+  if (this->low_dc_cutoff_voltage_sensor_ != nullptr)
+    this->low_dc_cutoff_voltage_sensor_->publish_state(w[26] * 0.1f);
+  if (this->equalization_voltage_sensor_ != nullptr)
+    this->equalization_voltage_sensor_->publish_state(w[27] * 0.1f);
+  if (this->equalization_time_sensor_ != nullptr)
+    this->equalization_time_sensor_->publish_state(w[28]);
+  if (this->equalization_timeout_sensor_ != nullptr)
+    this->equalization_timeout_sensor_->publish_state(w[29]);
+}
+
+// Блок 4552–4557 (6 регистров)
+void RWB1BLE::publish_block_4552_(const uint16_t *w, size_t count) {
+  if (count < 6)
+    return;
+
+  // ДИАГНОСТИКА: маска + список установленных битов
+  char bits_str[80];
+  int pos = 0;
+  for (int b = 15; b >= 0 && pos < (int)sizeof(bits_str) - 4; b--) {
+    if (w[1] & (1u << b))
+      pos += snprintf(bits_str + pos, sizeof(bits_str) - pos, "b%d ", b);
+  }
+  ESP_LOGI(TAG, "RAW 4552-4557: [%u, 0x%04X, 0x%04X, %u, %u, %u] bits=[%s]",
+           w[0], w[1], w[2], w[3], w[4], w[5], bits_str);
+
+  if (this->equalization_interval_sensor_ != nullptr)
+    this->equalization_interval_sensor_->publish_state(w[0]);
+
+  // Битовые маски для POW-HVM4.2M-24V (уточнены по RAW-логам):
+  //   бит 5 (0x0020) = AC Active
+  //   бит 6 (0x0040) = Load Enabled
+  //   бит 8 (0x0100) = Grid relay ON (всегда при подключённой сети)
+  //   бит 10 (0x0400) = Charger source
+  // On Battery — пока гипотеза бит 4 (0x0010), уточним при отключении сети
+  const uint16_t flags_4553 = w[1];
+  if (this->binary_on_battery_sensor_ != nullptr)
+    this->binary_on_battery_sensor_->publish_state((flags_4553 & 0x0010) != 0);
+  if (this->binary_ac_active_sensor_ != nullptr)
+    this->binary_ac_active_sensor_->publish_state((flags_4553 & 0x0020) != 0);
+  if (this->binary_load_enabled_sensor_ != nullptr)
+    this->binary_load_enabled_sensor_->publish_state((flags_4553 & 0x0040) != 0);
+
+  if (this->charger_status_sensor_ != nullptr)
+    this->charger_status_sensor_->publish_state(this->charger_status_to_string_(w[3]));
+
+  if (this->inverter_temperature_sensor_ != nullptr)
+    this->inverter_temperature_sensor_->publish_state(w[5]);
 }
 
 std::string RWB1BLE::status_code_to_string_(uint16_t code) {
@@ -475,6 +544,20 @@ std::string RWB1BLE::charger_priority_to_string_(uint16_t code) {
     case 2:
     case 3: return "OSO";
     default: return "OSO";
+  }
+}
+
+std::string RWB1BLE::charger_status_to_string_(uint16_t code) {
+  switch (code) {
+    case 0: return "Off";
+    case 1: return "Idle";
+    case 2: return "Active";
+    case 10: return "Battery Not Connected";
+    default: {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "Unknown (%u)", code);
+      return std::string(buf);
+    }
   }
 }
 
