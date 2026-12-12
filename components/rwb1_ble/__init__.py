@@ -1,4 +1,4 @@
-﻿"""Read-only EASUN RWB1 Bluetooth telemetry component."""
+"""Read-only EASUN RWB1 Bluetooth telemetry component."""
 
 import os
 
@@ -38,7 +38,7 @@ from esphome.const import (
 )
 from esphome import pins
 
-AUTO_LOAD = ["esp32_ble_client", "sensor", "text_sensor", "binary_sensor"]
+AUTO_LOAD = ["esp32_ble", "esp32_ble_client", "sensor", "text_sensor", "binary_sensor"]
 DEPENDENCIES = ["esp32", "esp32_ble_tracker"]
 CODEOWNERS = []
 
@@ -55,8 +55,6 @@ CONF_PV2_VOLTAGE = "pv2_voltage"
 CONF_PV2_CURRENT = "pv2_current"
 CONF_PV2_POWER = "pv2_power"
 CONF_PV_TOTAL_POWER = "pv_total_power"
-CONF_PV_DAILY_ENERGY = "pv_daily_energy"
-CONF_PV_INVERTER_TOTAL_ENERGY = "pv_inverter_total_energy"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BATTERY_SOC = "battery_soc"
 CONF_BATTERY_CHARGE_CURRENT = "battery_charge_current"
@@ -88,10 +86,7 @@ CONF_NOMINAL_OUTPUT_CURRENT = "nominal_output_current"
 CONF_NOMINAL_OUTPUT_FREQUENCY = "nominal_output_frequency"
 CONF_NOMINAL_APPARENT_POWER = "nominal_apparent_power"
 CONF_GRID_CONNECTED_SWITCH = "grid_connected_switch"
-CONF_GRID_CONNECTED_CURRENT_SET = "grid_connected_current_set"
-CONF_LAST_TELEMETRY = "last_telemetry"
 
-# НОВЫЕ КОНСТАНТЫ
 CONF_EQUALIZATION_INTERVAL = "equalization_interval"
 CONF_EQUALIZATION_TIMEOUT = "equalization_timeout"
 CONF_CHARGER_STATUS = "charger_status"
@@ -136,24 +131,6 @@ SENSORS = {
     CONF_PV2_CURRENT: (measurement(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_pv2_current_sensor"),
     CONF_PV2_POWER: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_pv2_power_sensor"),
     CONF_PV_TOTAL_POWER: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_pv_total_power_sensor"),
-    CONF_PV_DAILY_ENERGY: (
-        sensor.sensor_schema(
-            unit_of_measurement="kWh",
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_ENERGY,
-            state_class=STATE_CLASS_TOTAL_INCREASING,
-        ),
-        "set_pv_daily_energy_sensor",
-    ),
-    CONF_PV_INVERTER_TOTAL_ENERGY: (
-        sensor.sensor_schema(
-            unit_of_measurement="kWh",
-            accuracy_decimals=1,
-            device_class=DEVICE_CLASS_ENERGY,
-            state_class=STATE_CLASS_TOTAL_INCREASING,
-        ),
-        "set_pv_inverter_total_energy_sensor",
-    ),
     CONF_BATTERY_VOLTAGE: (measurement(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_battery_voltage_sensor"),
     CONF_BATTERY_SOC: (measurement(UNIT_PERCENT, DEVICE_CLASS_BATTERY), "set_battery_soc_sensor"),
     CONF_BATTERY_CHARGE_CURRENT: (measurement(UNIT_AMPERE, DEVICE_CLASS_CURRENT), "set_battery_charge_current_sensor"),
@@ -198,9 +175,6 @@ SENSORS = {
         sensor.sensor_schema(accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
         "set_grid_connected_switch_sensor",
     ),
-    CONF_GRID_CONNECTED_CURRENT_SET: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_grid_connected_current_set_sensor"),
-    CONF_LAST_TELEMETRY: (measurement(UNIT_WATT, DEVICE_CLASS_POWER), "set_last_telemetry_sensor"),
-    # НОВЫЕ
     CONF_EQUALIZATION_INTERVAL: (diag_sensor("d", None, 0), "set_equalization_interval_sensor"),
     CONF_EQUALIZATION_TIMEOUT: (diag_sensor(UNIT_MINUTE, DEVICE_CLASS_DURATION, 0), "set_equalization_timeout_sensor"),
 }
@@ -208,7 +182,9 @@ SENSORS = {
 
 def validate_identity(config):
     if CONF_DTU_ID not in config and not os.environ.get("RWB1_AES_KEY_HEX"):
-        raise cv.Invalid("dtu_id is required")
+        raise cv.Invalid(
+            "either dtu_id must be set or RWB1_AES_KEY_HEX environment variable must be provided"
+        )
     return config
 
 
@@ -223,7 +199,7 @@ CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(RWB1BLE),
-            cv.Optional(CONF_DTU_ID): cv.string_strict,
+            cv.Optional(CONF_DTU_ID): cv.All(cv.string_strict, cv.Length(min=4, max=64)),
             cv.Optional(CONF_UPDATE_INTERVAL, default="30s"): validate_update_interval,
             cv.Optional(CONF_ACTIVITY_LED): pins.gpio_output_pin_schema,
             cv.Optional(CONF_STATUS_TEXT): text_sensor.text_sensor_schema(),

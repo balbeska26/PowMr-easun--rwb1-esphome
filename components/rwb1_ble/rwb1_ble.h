@@ -24,7 +24,7 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   bool gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                            esp_ble_gattc_cb_param_t *param) override;
 
-  // --- ������������ ������� ---
+  // --- configuration methods ---
   void set_dtu_id(const std::string &dtu_id) { this->dtu_id_ = dtu_id; }
   void set_key_hex(const std::string &key_hex);
   void set_update_interval(uint32_t interval) { this->update_interval_ = interval; }
@@ -40,8 +40,6 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void set_pv2_current_sensor(sensor::Sensor *sensor) { this->pv2_current_sensor_ = sensor; }
   void set_pv2_power_sensor(sensor::Sensor *sensor) { this->pv2_power_sensor_ = sensor; }
   void set_pv_total_power_sensor(sensor::Sensor *sensor) { this->pv_total_power_sensor_ = sensor; }
-  void set_pv_daily_energy_sensor(sensor::Sensor *sensor) { this->pv_daily_energy_sensor_ = sensor; }
-  void set_pv_inverter_total_energy_sensor(sensor::Sensor *sensor) { this->pv_inverter_total_energy_sensor_ = sensor; }
   void set_battery_voltage_sensor(sensor::Sensor *sensor) { this->battery_voltage_sensor_ = sensor; }
   void set_battery_soc_sensor(sensor::Sensor *sensor) { this->battery_soc_sensor_ = sensor; }
   void set_battery_charge_current_sensor(sensor::Sensor *sensor) { this->battery_charge_current_sensor_ = sensor; }
@@ -77,12 +75,7 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void set_nominal_output_frequency_sensor(sensor::Sensor *sensor) { this->nominal_output_frequency_sensor_ = sensor; }
   void set_nominal_apparent_power_sensor(sensor::Sensor *sensor) { this->nominal_apparent_power_sensor_ = sensor; }
   void set_grid_connected_switch_sensor(sensor::Sensor *sensor) { this->grid_connected_switch_sensor_ = sensor; }
-  void set_grid_connected_current_set_sensor(sensor::Sensor *sensor) {
-    this->grid_connected_current_set_sensor_ = sensor;
-  }
-  void set_last_telemetry_sensor(sensor::Sensor *sensor) { this->last_telemetry_sensor_ = sensor; }
 
-  // --- ����� ������� ---
   void set_equalization_interval_sensor(sensor::Sensor *sensor) { this->equalization_interval_sensor_ = sensor; }
   void set_equalization_timeout_sensor(sensor::Sensor *sensor) { this->equalization_timeout_sensor_ = sensor; }
   void set_charger_status_sensor(text_sensor::TextSensor *sensor) { this->charger_status_sensor_ = sensor; }
@@ -115,9 +108,13 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   bool key_configured_{false};
   uint32_t update_interval_{30000};
   uint32_t last_poll_{0};
+  uint32_t channel_ready_at_{0};   // ← добавить: millis() момента REG_FOR_NOTIFY_OK
   uint32_t request_started_{0};
+  uint32_t last_connect_attempt_{0};
   uint16_t write_handle_{0};
   uint16_t indicate_handle_{0};
+  // Тип записи FED5 — определяется по свойствам характеристики после discovery.
+  esp_gatt_write_type_t write_type_{ESP_GATT_WRITE_TYPE_RSP};
   bool notify_registered_{false};
   bool request_pending_{false};
   uint8_t timeout_count_{0};
@@ -140,8 +137,6 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   sensor::Sensor *pv2_current_sensor_{nullptr};
   sensor::Sensor *pv2_power_sensor_{nullptr};
   sensor::Sensor *pv_total_power_sensor_{nullptr};
-  sensor::Sensor *pv_daily_energy_sensor_{nullptr};
-  sensor::Sensor *pv_inverter_total_energy_sensor_{nullptr};
   sensor::Sensor *battery_voltage_sensor_{nullptr};
   sensor::Sensor *battery_soc_sensor_{nullptr};
   sensor::Sensor *battery_charge_current_sensor_{nullptr};
@@ -173,8 +168,6 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   sensor::Sensor *nominal_output_frequency_sensor_{nullptr};
   sensor::Sensor *nominal_apparent_power_sensor_{nullptr};
   sensor::Sensor *grid_connected_switch_sensor_{nullptr};
-  sensor::Sensor *grid_connected_current_set_sensor_{nullptr};
-  sensor::Sensor *last_telemetry_sensor_{nullptr};
 
   sensor::Sensor *equalization_interval_sensor_{nullptr};
   sensor::Sensor *equalization_timeout_sensor_{nullptr};
