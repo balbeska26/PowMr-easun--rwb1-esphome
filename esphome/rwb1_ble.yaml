@@ -1,6 +1,10 @@
 substitutions:
   device_name: powmr-rwb1
   friendly_name: PowMr Inverter RWB1
+  # ВНИМАНИЕ: при опросе 3 блоков (POLL_BLOCKS) каждый конкретный блок
+  # обновляется раз в 3 * update_interval. При 5s: блок 4501 — 0/15/30s,
+  # блок 4522 — 5/20/35s, блок 4552 — 10/25/40s. Для интеграторов
+  # (integration: left) это даёт ~0.1% ошибки на 15-секундном окне.
   update_interval: 5s
   activity_led_pin: GPIO8
   wifi_output_power: 8.5dB
@@ -17,6 +21,13 @@ esp32:
     advanced:
       flash_chip: generic
 
+# Снижаем частоту записи в NVS для всех restore:true-сенсоров с 1min до 15min.
+# Сокращает износ флеша в 15 раз. При внезапном отключении питания теряется
+# не более 15 минут накопленной энергии — для долгосрочной статистики это
+# пренебрежимо мало.
+preferences:
+  flash_write_interval: 15min
+
 logger:
   hardware_uart: USB_SERIAL_JTAG
   level: INFO
@@ -28,19 +39,14 @@ wifi:
   power_save_mode: NONE
   output_power: ${wifi_output_power}
 
+# ВАЖНО: сканирование BLE всегда включено (continuous: true в esp32_ble_tracker).
+# Блоки on_client_connected/on_client_disconnected, управлявшие сканированием,
+# удалены намеренно: остановка сканера при уходе API-клиента приводила к тому,
+# что после обрыва BLE-линка при отсутствии HA устройство навсегда оставалось
+# в состоянии IDLE (parse_device() не вызывался — некому было переподключиться).
 api:
   encryption:
     key: !secret api_encryption_key
-  on_client_connected:
-    - esp32_ble_tracker.start_scan:
-        continuous: true
-  on_client_disconnected:
-    - if:
-        condition:
-          not:
-            api.connected:
-        then:
-          - esp32_ble_tracker.stop_scan:
 
 ota:
   - platform: esphome
@@ -56,7 +62,7 @@ esp32_ble_tracker:
     interval: 320ms
     window: 30ms
     active: false
-    continuous: false
+    continuous: true    # сканируем постоянно — критично для восстановления связи
 
 rwb1_ble:
   dtu_id: !secret rwb1_dtu_id
@@ -66,7 +72,7 @@ rwb1_ble:
     inverted: true
     ignore_strapping_warning: true
 
-  # === ����������� ���������� (���� 4501�4521) ===
+  # === Оперативная телеметрия (блок 4501–4521) ===
   status_code:
     name: Status Code
     entity_category: diagnostic
@@ -125,7 +131,7 @@ rwb1_ble:
   rated_power:
     name: Rated Power
 
-  # === ���������� � ���������������� ��������� (���� 4522�4551) ===
+  # === Паспортные и конфигурационные параметры (блок 4522–4551) ===
   battery_type:
     name: Battery Type
   battery_pieces:
@@ -165,9 +171,10 @@ rwb1_ble:
     name: Nominal Apparent Power
   grid_connected_switch:
     name: Grid Connected Switch
-  # grid_connected_current_set � write-only, � Modbus �� �������
+  # grid_connected_current_set — write-only, в Modbus не отдаётся,
+  # и в C++ не используется; удалён из схемы и заголовка.
 
-  # === ���� 4552�4557 ===
+  # === Блок 4552–4557 ===
   inverter_temperature:
     name: Max NTC Temperature
   equalization_interval:
@@ -178,12 +185,13 @@ rwb1_ble:
     entity_category: diagnostic
   binary_on_battery:
     name: On Battery
+    entity_category: diagnostic   # маска-гипотеза, требует валидации
   binary_ac_active:
     name: AC Active
   binary_load_enabled:
     name: Load Enabled
 
-# === ��������� �������� ������� ===
+# === Шаблонные бинарные сенсоры ===
 binary_sensor:
   - platform: template
     name: "Grid Available"
@@ -228,6 +236,11 @@ button:
     entity_category: diagnostic
 
 sensor:
+  # === Энергетические интеграторы ===
+  # restore: true — сохранять накопленное значение в NVS и восстанавливать
+  # при перезагрузке (иначе после каждого ребута сенсор публикует 0).
+  # С учётом preferences.flash_write_interval: 15min запись на флеш
+  # происходит не чаще 1 раза в 15 минут независимо от update_interval.
   - platform: integration
     name: "PV Total Energy"
     sensor: pv_total_power_sensor
@@ -237,6 +250,7 @@ sensor:
     device_class: energy
     state_class: total_increasing
     accuracy_decimals: 3
+    restore: true
     filters:
       - multiply: 0.001
 
@@ -277,6 +291,7 @@ sensor:
     device_class: energy
     state_class: total_increasing
     accuracy_decimals: 3
+    restore: true
     filters:
       - multiply: 0.001
 
@@ -289,9 +304,15 @@ sensor:
     device_class: energy
     state_class: total_increasing
     accuracy_decimals: 3
+    restore: true
     filters:
       - multiply: 0.001
 
+  # NOTE: Grid Import/Export — приближённая оценка без учёта КПД инвертора.
+  # Знак «сеть» = load + bat_in - bat_out - pv; импорт = max(0, grid),
+  # экспорт = max(0, -grid). Для гибридных инверторов с сетью это полезно.
+  # Возвращаем {} (не публикуем) при отсутствии ключевых данных, чтобы не
+  # подставлять ложный 0 вместо «неизвестно».
   - platform: template
     name: "Grid Import Power"
     id: grid_import_power_sensor
@@ -305,11 +326,30 @@ sensor:
       float pv = id(pv_total_power_sensor).state;
       float bat_in = id(battery_charge_power_sensor).state;
       float bat_out = id(battery_discharge_power_sensor).state;
-      if (std::isnan(load) || std::isnan(pv)) return NAN;
+      if (std::isnan(load) || std::isnan(pv)) return {};
       if (std::isnan(bat_in)) bat_in = 0.0f;
       if (std::isnan(bat_out)) bat_out = 0.0f;
       float grid = load + bat_in - bat_out - pv;
       return grid > 0.0f ? grid : 0.0f;
+
+  - platform: template
+    name: "Grid Export Power"
+    id: grid_export_power_sensor
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float load = id(load_active_power_sensor).state;
+      float pv = id(pv_total_power_sensor).state;
+      float bat_in = id(battery_charge_power_sensor).state;
+      float bat_out = id(battery_discharge_power_sensor).state;
+      if (std::isnan(load) || std::isnan(pv)) return {};
+      if (std::isnan(bat_in)) bat_in = 0.0f;
+      if (std::isnan(bat_out)) bat_out = 0.0f;
+      float grid = load + bat_in - bat_out - pv;
+      return grid < 0.0f ? -grid : 0.0f;
 
   - platform: integration
     name: "Grid Import Total Energy"
@@ -320,6 +360,20 @@ sensor:
     device_class: energy
     state_class: total_increasing
     accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "Grid Export Total Energy"
+    sensor: grid_export_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
     filters:
       - multiply: 0.001
 
@@ -332,9 +386,11 @@ sensor:
     device_class: energy
     state_class: total_increasing
     accuracy_decimals: 3
+    restore: true
     filters:
       - multiply: 0.001
 
+  # === Диагностика ===
   - platform: wifi_signal
     name: "WiFi Signal"
     update_interval: 60s
