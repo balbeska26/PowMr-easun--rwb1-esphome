@@ -4,7 +4,6 @@
 #include "esphome/core/log.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -20,29 +19,27 @@ namespace esphome::rwb1_ble {
 static const char *const TAG = "rwb1_ble";
 static constexpr uint16_t SERVICE_UUID = 0xFEE7;
 static constexpr uint16_t WRITE_UUID = 0xFED5;
-static constexpr uint16_t INDICATE_UUID = 0xFED6;
+static constexpr uint16_t NOTIFY_UUID = 0xFED6;
 
-// Минимальный таймаут BLE-обмена (масштабируется от update_interval_).
 static constexpr uint32_t REQUEST_TIMEOUT_MIN_MS = 10000;
-// Задержка между попытками переподключения (защита от шторма connect).
 static constexpr uint32_t CONNECT_BACKOFF_MS = 5000;
-// Верхний предел числа фрагментов в ответе — защита от мусорных пакетов.
 static constexpr uint8_t MAX_RX_FRAGMENTS = 32;
-// Пауза после включения indications, прежде чем слать первый запрос.
-// Некоторые прошивки инверторов активируют CCCD на стороне сервера с задержкой.
 static constexpr uint32_t FIRST_POLL_DELAY_MS = 500;
+static constexpr uint32_t TX_NR_PACING_MS = 20;
+static constexpr uint8_t ONCE_BLOCK_MAX_ATTEMPTS = 3;
 
-// Три последовательных блока опроса
 struct PollBlock {
   uint16_t start;
   uint16_t count;
+  bool once_per_connection;
 };
-static constexpr PollBlock POLL_BLOCKS[3] = {
-    {0x1195, 21},  // 4501–4521 оперативная телеметрия
-    {0x11AA, 30},  // 4522–4551 паспортные/конфигурационные параметры
-    {0x11C8,  6},  // 4552–4557 interval, flags, charger_status, temperature
+static constexpr PollBlock POLL_BLOCKS[POLL_BLOCK_COUNT] = {
+    {0x1195, 21, false},  // 4501–4521 оперативная телеметрия
+    {0x11AA, 30, true},   // 4522–4551 паспорт/конфиг — 1 раз на соединение
+    {0x11C8,  6, false},  // 4552–4557 interval, flags, charger_status, temperature
 };
-static constexpr size_t POLL_BLOCK_COUNT = sizeof(POLL_BLOCKS) / sizeof(POLL_BLOCKS[0]);
+static_assert(sizeof(POLL_BLOCKS) / sizeof(POLL_BLOCKS[0]) == POLL_BLOCK_COUNT,
+              "POLL_BLOCK_COUNT must match POLL_BLOCKS array size");
 
 void RWB1BLE::setup() {
   BLEClientBase::setup();
@@ -51,8 +48,11 @@ void RWB1BLE::setup() {
     this->activity_led_->digital_write(false);
   }
   if (!this->key_configured_) {
-    // Без явного ключа он выводится из dtu_id. Пустой dtu_id дал бы ключ
-    // от строки "SEC_" — компонент молча работал бы с неверным протоколом.
+    if (this->key_hex_requested_) {
+      ESP_LOGE(TAG, "Explicit RWB1_AES_KEY_HEX was rejected; fix it or remove it and use dtu_id");
+      this->mark_failed();
+      return;
+    }
     if (this->dtu_id_.empty()) {
       ESP_LOGE(TAG, "dtu_id is required when no explicit key is configured");
       this->mark_failed();
@@ -70,11 +70,21 @@ void RWB1BLE::setup() {
 }
 
 void RWB1BLE::set_key_hex(const std::string &key_hex) {
+  this->key_hex_requested_ = true;
   std::vector<uint8_t> key;
-  if (this->hex_to_bytes_(key_hex, key) && key.size() == this->key_.size()) {
-    std::copy(key.begin(), key.end(), this->key_.begin());
-    this->key_configured_ = true;
+  if (!this->hex_to_bytes_(key_hex, key)) {
+    ESP_LOGE(TAG, "RWB1_AES_KEY_HEX is not valid hex (got %u chars)",
+             static_cast<unsigned>(key_hex.size()));
+    return;
   }
+  if (key.size() != this->key_.size()) {
+    ESP_LOGE(TAG, "RWB1_AES_KEY_HEX must be %u hex chars (16 bytes), got %u",
+             static_cast<unsigned>(this->key_.size() * 2),
+             static_cast<unsigned>(key_hex.size()));
+    return;
+  }
+  std::copy(key.begin(), key.end(), this->key_.begin());
+  this->key_configured_ = true;
 }
 
 void RWB1BLE::dump_config() {
@@ -82,14 +92,13 @@ void RWB1BLE::dump_config() {
   ESP_LOGCONFIG(TAG, "  Update interval: %lu ms", static_cast<unsigned long>(this->update_interval_));
   ESP_LOGCONFIG(TAG, "  Discovery: automatic by SSL_ prefix (backoff %lu ms)",
                 static_cast<unsigned long>(CONNECT_BACKOFF_MS));
+  ESP_LOGCONFIG(TAG, "  Key source: %s",
+                this->key_hex_requested_ ? "explicit RWB1_AES_KEY_HEX" : "derived from dtu_id");
   ESP_LOGCONFIG(TAG, "  Configuration writes: disabled");
 }
-
 bool RWB1BLE::parse_device(const espbt::ESPBTDevice &device) {
   if (this->state() != espbt::ClientState::IDLE)
     return false;
-  // Защита от шторма connect-попыток, если инвертор занят другим центратором
-  // или стек BLE не может установить соединение.
   const uint32_t now = millis();
   if (this->last_connect_attempt_ != 0 && now - this->last_connect_attempt_ < CONNECT_BACKOFF_MS)
     return false;
@@ -110,39 +119,39 @@ void RWB1BLE::loop() {
     return;
   const uint32_t now = millis();
 
-  // Таймаут BLE-обмена: масштабируется от update_interval_, чтобы агрессивный
-  // update_interval не приводил к залипанию pending-запроса на много циклов.
   const uint32_t request_timeout = std::max<uint32_t>(REQUEST_TIMEOUT_MIN_MS, this->update_interval_ * 2);
   if (this->request_pending_ && now - this->request_started_ > request_timeout) {
     ESP_LOGW(TAG, "RWB1 telemetry request timed out (%u/3)", this->timeout_count_ + 1);
     this->request_pending_ = false;
     this->tx_fragments_.clear();
     this->tx_index_ = 0;
-    // КРИТИЧНО: чистим и RX-буфер. Иначе хвост от предыдущего (недо)
-    // ответа может склеиться с фрагментами нового запроса — total часто
-    // одинаков, и мы опубликуем старую телеметрию как новую.
+    this->last_tx_ms_ = 0;
     this->rx_fragments_.clear();
     this->rx_total_ = 0;
     this->status_set_warning();
     if (++this->timeout_count_ >= 3) {
       ESP_LOGW(TAG, "Too many BLE timeouts, forcing reconnect");
       this->timeout_count_ = 0;
+      this->last_connect_attempt_ = millis();
       this->disconnect();
     }
   }
 
   if (this->state() == espbt::ClientState::ESTABLISHED && this->notify_registered_ && !this->request_pending_ &&
       (this->last_poll_ == 0 || now - this->last_poll_ >= this->update_interval_)) {
-    // Пауза после включения indications — некоторые устройства активируют
-    // CCCD на серверной стороне с задержкой.
     if (this->last_poll_ == 0 && now - this->channel_ready_at_ < FIRST_POLL_DELAY_MS)
       return;
-    // last_poll_ обновляем только при успешной подготовке запроса, чтобы
-    // неудачный prepare_request_ не "съедал" попытку до следующего цикла.
     if (this->prepare_request_()) {
       this->last_poll_ = now;
       this->send_next_fragment_();
     }
+  }
+
+  if (this->request_pending_ && this->write_type_ == ESP_GATT_WRITE_TYPE_NO_RSP &&
+      this->tx_index_ > 0 && this->tx_index_ < this->tx_fragments_.size() &&
+      millis() - this->last_tx_ms_ >= TX_NR_PACING_MS) {
+    this->last_tx_ms_ = millis();
+    this->send_next_fragment_();
   }
 }
 
@@ -154,13 +163,9 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
   switch (event) {
     case ESP_GATTC_OPEN_EVT:
       if (param->open.status == ESP_GATT_OK) {
-        // MTU-запрос не отправляем: BLEClientBase сам согласует MTU (в логе
-        // видно mtu=247 на ESP-IDF 5.5.6), а ручной send_mtu_req в OPEN_EVT
-        // на некоторых прошивках инверторов дестабилизировал линк.
         ESP_LOGI(TAG, "BLE connection open (conn_id=%u)", param->open.conn_id);
       } else {
         ESP_LOGW(TAG, "BLE connection failed, status=%d", param->open.status);
-        // backoff считаем от момента неудачной попытки, а не от обнаружения.
         this->last_connect_attempt_ = millis();
       }
       break;
@@ -170,21 +175,19 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
     case ESP_GATTC_SEARCH_CMPL_EVT: {
       auto *write = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID),
                                              espbt::ESPBTUUID::from_uint16(WRITE_UUID));
-      auto *indicate = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID),
-                                                espbt::ESPBTUUID::from_uint16(INDICATE_UUID));
-      if (write == nullptr || indicate == nullptr) {
+      auto *notify = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID),
+                                              espbt::ESPBTUUID::from_uint16(NOTIFY_UUID));
+      if (write == nullptr || notify == nullptr) {
         ESP_LOGE(TAG, "FED5/FED6 characteristics not found");
         this->status_set_error();
         this->disconnect();
         break;
       }
       this->write_handle_ = write->handle;
-      this->indicate_handle_ = indicate->handle;
+      this->notify_handle_ = notify->handle;
+      this->status_clear_error();
       ESP_LOGI(TAG, "FED5 handle=0x%04X props=0x%02X, FED6 handle=0x%04X props=0x%02X",
-               write->handle, write->properties, indicate->handle, indicate->properties);
-      // Предпочитаем WRITE_RSP (с подтверждением на уровне ATT): это
-      // гарантирует, что каждый фрагмент доставлен, прежде чем отправится
-      // следующий. NR выбираем только если RSP вообще не поддерживается.
+               write->handle, write->properties, notify->handle, notify->properties);
       if ((write->properties & ESP_GATT_CHAR_PROP_BIT_WRITE) == 0 &&
           (write->properties & ESP_GATT_CHAR_PROP_BIT_WRITE_NR) != 0) {
         this->write_type_ = ESP_GATT_WRITE_TYPE_NO_RSP;
@@ -194,16 +197,16 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
         ESP_LOGI(TAG, "FED5 supports WRITE_RSP; using acknowledged writes");
       }
       const auto status = esp_ble_gattc_register_for_notify(gattc_if, this->get_remote_bda(),
-                                                            this->indicate_handle_);
+                                                            this->notify_handle_);
       if (status != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable indications, status=%d", status);
+        ESP_LOGE(TAG, "Failed to register for notifications, status=%d", status);
         this->status_set_error();
         this->disconnect();
       }
       break;
     }
     case ESP_GATTC_REG_FOR_NOTIFY_EVT:
-      if (param->reg_for_notify.handle == this->indicate_handle_) {
+      if (param->reg_for_notify.handle == this->notify_handle_) {
         this->notify_registered_ = param->reg_for_notify.status == ESP_GATT_OK;
         if (this->notify_registered_) {
           ESP_LOGI(TAG, "RWB1 telemetry channel ready (first poll in %u ms)",
@@ -211,7 +214,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
           this->channel_ready_at_ = millis();
           this->last_poll_ = 0;
         } else {
-          ESP_LOGE(TAG, "Failed to register for indications, status=%d", param->reg_for_notify.status);
+          ESP_LOGE(TAG, "Failed to register for notifications, status=%d", param->reg_for_notify.status);
           this->status_set_error();
           this->disconnect();
         }
@@ -219,7 +222,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       break;
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (param->write.handle == this->write_handle_) {
-        ESP_LOGI(TAG, "WRITE_CHAR: handle=0x%04X status=%d pending=%d",
+        ESP_LOGD(TAG, "WRITE_CHAR: handle=0x%04X status=%d pending=%d",
                  param->write.handle, param->write.status, this->request_pending_);
         if (this->request_pending_) {
           if (param->write.status != ESP_GATT_OK) {
@@ -227,7 +230,16 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
             this->request_pending_ = false;
             this->tx_fragments_.clear();
             this->tx_index_ = 0;
+            this->last_tx_ms_ = 0;
+            this->rx_fragments_.clear();
+            this->rx_total_ = 0;
             this->status_set_warning();
+            if (++this->timeout_count_ >= 3) {
+              ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
+              this->timeout_count_ = 0;
+              this->last_connect_attempt_ = millis();
+              this->disconnect();
+            }
           } else {
             this->send_next_fragment_();
           }
@@ -235,8 +247,8 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
-      if (param->notify.handle == this->indicate_handle_) {
-        ESP_LOGI(TAG, "NOTIFY_EVT: handle=0x%04X len=%u pending=%d",
+      if (param->notify.handle == this->notify_handle_) {
+        ESP_LOGD(TAG, "NOTIFY_EVT: handle=0x%04X len=%u pending=%d",
                  param->notify.handle, param->notify.value_len, this->request_pending_);
         this->consume_fragment_(param->notify.value, param->notify.value_len);
       } else {
@@ -249,12 +261,16 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       this->request_pending_ = false;
       this->timeout_count_ = 0;
       this->write_handle_ = 0;
-      this->indicate_handle_ = 0;
+      this->notify_handle_ = 0;
       this->tx_fragments_.clear();
       this->tx_index_ = 0;
+      this->last_tx_ms_ = 0;
       this->rx_fragments_.clear();
       this->rx_total_ = 0;
       this->poll_block_index_ = 0;
+      this->block_done_.fill(false);
+      this->block_attempts_.fill(0);
+      this->current_cmd_no_.fill('\0');
       break;
     default:
       break;
@@ -266,11 +282,44 @@ bool RWB1BLE::prepare_request_() {
   if (this->write_handle_ == 0)
     return false;
 
+  size_t idx = POLL_BLOCK_COUNT;
+  for (size_t i = 0; i < POLL_BLOCK_COUNT; i++) {
+    if (POLL_BLOCKS[i].once_per_connection && !this->block_done_[i]) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx == POLL_BLOCK_COUNT) {
+    for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
+      size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
+      if (!POLL_BLOCKS[j].once_per_connection) {
+        idx = j;
+        break;
+      }
+    }
+  }
+  if (idx == POLL_BLOCK_COUNT) {
+    ESP_LOGW(TAG, "No block to poll — internal error (all blocks done?)");
+    return false;
+  }
+  if (POLL_BLOCKS[idx].once_per_connection &&
+      ++this->block_attempts_[idx] > ONCE_BLOCK_MAX_ATTEMPTS) {
+    ESP_LOGW(TAG, "Block 0x%04X: %u attempts failed; skipping until reconnect",
+             POLL_BLOCKS[idx].start, static_cast<unsigned>(ONCE_BLOCK_MAX_ATTEMPTS));
+    this->block_done_[idx] = true;
+    for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
+      size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
+      if (!POLL_BLOCKS[j].once_per_connection) {
+        idx = j;
+        break;
+      }
+    }
+  }
+  const PollBlock &blk = POLL_BLOCKS[idx];
+
   static constexpr char ALPHANUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-  static constexpr uint32_t CHARSET = sizeof(ALPHANUM) - 1;  // 62
-  char cmd_no[5];
-  // Reject sample — модульное деление 62 ∤ 2³² даёт bias, для CmdNo
-  // это косметика, но честнее сразу правильно.
+  static constexpr uint32_t CHARSET = sizeof(ALPHANUM) - 1;
+  std::array<char, 5> cmd_no{};
   const uint32_t reject_limit = UINT32_MAX - (UINT32_MAX % CHARSET);
   for (size_t i = 0; i < 4; i++) {
     uint32_t r;
@@ -278,11 +327,6 @@ bool RWB1BLE::prepare_request_() {
     cmd_no[i] = ALPHANUM[r % CHARSET];
   }
   cmd_no[4] = '\0';
-
-  // NOTE: poll_block_index_ намеренно НЕ продвигается здесь. Индекс
-  // инкрементируется только при успешном приёме блока в consume_fragment_,
-  // чтобы после таймаута запросить тот же блок повторно.
-  const PollBlock &blk = POLL_BLOCKS[this->poll_block_index_];
 
   uint8_t raw_req[6];
   raw_req[0] = 0x05;
@@ -298,18 +342,15 @@ bool RWB1BLE::prepare_request_() {
            raw_req[0], raw_req[1], raw_req[2], raw_req[3], raw_req[4], raw_req[5],
            static_cast<uint8_t>(crc & 0xFF), static_cast<uint8_t>((crc >> 8) & 0xFF));
 
-  // NOTE: IV = key — это особенность протокола RWB1 (не нашей реализации).
-  // Пассивный наблюдатель может видеть повторы идентичных запросов.
   char json[512];
   const int json_length = snprintf(
       json, sizeof(json),
       "{\"CID\":30024,\"PL\":{\"Req\":\"%s\",\"Uart\":{\"BaudRate\":2400,\"DataBit\":8,"
       "\"ParityBit\":\"NONE\",\"StopBit\":1},\"CmdType\":\"gatherSingleDevProps\",\"CmdNo\":\"%s\"}}",
-      req_hex, cmd_no);
+      req_hex, cmd_no.data());
   if (json_length <= 0 || static_cast<size_t>(json_length) >= sizeof(json))
     return false;
 
-  // Zero-padding до кратного 16.
   const size_t padded_length = ((static_cast<size_t>(json_length) + 15) / 16) * 16;
   std::vector<uint8_t> padded(padded_length, 0);
   memcpy(padded.data(), json, json_length);
@@ -334,8 +375,6 @@ bool RWB1BLE::prepare_request_() {
     return false;
   encoded.resize(encoded_length);
 
-  // mtu_ — публичное поле BLEClientBase; обновляется в ESP_GATTC_CFG_MTU_EVT
-  // после согласования. До этого момента значение 23 (по умолчанию).
   const uint16_t mtu = this->mtu_;
   const size_t fragment_payload = std::max<size_t>(1, std::min<size_t>(227, mtu > 6 ? mtu - 6 : 17));
   const size_t total = (encoded.size() + fragment_payload - 1) / fragment_payload;
@@ -353,14 +392,14 @@ bool RWB1BLE::prepare_request_() {
     this->tx_fragments_.push_back(std::move(fragment));
   }
   this->tx_index_ = 0;
+  this->current_cmd_no_ = cmd_no;
   this->request_pending_ = true;
   this->request_started_ = millis();
-  ESP_LOGI(TAG, "Prepare request: block=0x%04X count=%u, mtu=%u, payload=%u, fragments=%u",
-           blk.start, blk.count, mtu, static_cast<unsigned>(fragment_payload),
-           static_cast<unsigned>(total));
+  ESP_LOGD(TAG, "Prepare request: block=0x%04X count=%u once=%d, mtu=%u, payload=%u, fragments=%u",
+           blk.start, blk.count, static_cast<int>(blk.once_per_connection),
+           mtu, static_cast<unsigned>(fragment_payload), static_cast<unsigned>(total));
   return true;
 }
-
 void RWB1BLE::send_next_fragment_() {
   if (!this->request_pending_ || this->tx_index_ >= this->tx_fragments_.size())
     return;
@@ -375,38 +414,47 @@ void RWB1BLE::send_next_fragment_() {
     this->request_pending_ = false;
     this->tx_fragments_.clear();
     this->tx_index_ = 0;
+    this->last_tx_ms_ = 0;
+    this->rx_fragments_.clear();
+    this->rx_total_ = 0;
     this->status_set_warning();
+    if (++this->timeout_count_ >= 3) {
+      ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
+      this->timeout_count_ = 0;
+      this->last_connect_attempt_ = millis();
+      this->disconnect();
+    }
   } else {
     this->tx_index_++;
+    this->last_tx_ms_ = millis();
     this->blink_activity_();
     if (this->tx_index_ >= this->tx_fragments_.size()) {
-      ESP_LOGI(TAG, "All %u fragments sent; waiting for indication",
+      ESP_LOGD(TAG, "All %u fragments sent; waiting for notification",
                static_cast<unsigned>(this->tx_fragments_.size()));
     }
   }
 }
 
 void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
-  // Push-индикации вне запроса игнорируем: иначе poll_block_index_ сдвинется
-  // по данным, не относящимся к текущему опросу, и «очередной» опрос
-  // отменится досрочно.
   if (!this->request_pending_) {
-    ESP_LOGD(TAG, "Ignoring indication (%u bytes): no pending request", static_cast<unsigned>(length));
+    ESP_LOGD(TAG, "Ignoring notification (%u bytes): no pending request", static_cast<unsigned>(length));
     return;
   }
   if (length < 3) {
-    ESP_LOGW(TAG, "Indication too short: %u bytes", static_cast<unsigned>(length));
+    ESP_LOGW(TAG, "Notification too short: %u bytes", static_cast<unsigned>(length));
     return;
   }
   const uint8_t index = data[0];
   const uint8_t total = data[1];
   const uint8_t payload_length = data[2];
   ESP_LOGD(TAG, "RX fragment %u/%u, payload=%u", index, total, payload_length);
-  // ВНИМАНИЕ: ранний return здесь НЕ сбрасывает request_pending_. Это
-  // намеренно — пакет мог быть мусорным, а валидный ответ ещё в пути.
-  // Защита от «залипания» — таймаут в loop() (max(10 s, 2×update_interval)).
-  if (index == 0 || total == 0 || total > MAX_RX_FRAGMENTS || index > total || payload_length != length - 3)
+  if (index == 0 || total == 0 || total > MAX_RX_FRAGMENTS || index > total ||
+      payload_length != length - 3) {
+    ESP_LOGW(TAG, "Malformed fragment (index=%u, total=%u, payload=%u, len=%u), dropped",
+             static_cast<unsigned>(index), static_cast<unsigned>(total),
+             static_cast<unsigned>(payload_length), static_cast<unsigned>(length));
     return;
+  }
   if (index == 1 || total != this->rx_total_) {
     this->rx_total_ = total;
     this->rx_fragments_.assign(total, {});
@@ -425,19 +473,26 @@ void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
   this->rx_total_ = 0;
 
   std::vector<uint8_t> frame;
-  if (this->decrypt_response_(message, frame)) {
-    // Связь есть — сбрасываем счётчик таймаутов даже если CRC не сошёлся
-    // (битый UART-ответ — не повод для forced reconnect).
+  const auto result = this->decrypt_response_(message, frame);
+  if (result == DecryptResult::STALE_CMD_NO) {
+    ESP_LOGD(TAG, "Ignoring stale response; current request still pending");
+    return;
+  }
+  if (result == DecryptResult::OK) {
     this->timeout_count_ = 0;
     if (this->publish_modbus_(frame)) {
       this->status_clear_warning();
       ESP_LOGV(TAG, "Telemetry validated: CRC valid");
-      // Продвигаем индекс опроса по факту полученного блока — так после
-      // таймаута повторяется тот же блок, а не «съедается» следующий.
       const size_t resp_regs = frame[2] / 2;
       for (size_t i = 0; i < POLL_BLOCK_COUNT; i++) {
         if (POLL_BLOCKS[i].count == resp_regs) {
-          this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
+          if (POLL_BLOCKS[i].once_per_connection) {
+            this->block_done_[i] = true;
+            ESP_LOGI(TAG, "Block 0x%04X (passport/config) received; will not re-poll until reconnect",
+                     POLL_BLOCKS[i].start);
+          } else {
+            this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
+          }
           break;
         }
       }
@@ -453,14 +508,16 @@ void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
   this->request_pending_ = false;
   this->tx_fragments_.clear();
   this->tx_index_ = 0;
+  this->last_tx_ms_ = 0;
 }
 
-bool RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message, std::vector<uint8_t> &frame) {
+RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message,
+                                                  std::vector<uint8_t> &frame) {
   size_t decoded_length = 0;
   std::vector<uint8_t> encrypted((message.size() * 3) / 4 + 4);
   if (mbedtls_base64_decode(encrypted.data(), encrypted.size(), &decoded_length, message.data(), message.size()) != 0 ||
       decoded_length == 0 || decoded_length % 16 != 0)
-    return false;
+    return DecryptResult::FAILED;
   encrypted.resize(decoded_length);
 
   std::vector<uint8_t> plaintext(encrypted.size());
@@ -473,36 +530,55 @@ bool RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message, std::vector
                                    plaintext.data());
   mbedtls_aes_free(&aes);
   if (result != 0)
-    return false;
-  // ВАЖНО: срезаем только хвостовые нули. Корректно, потому что payload —
-  // JSON, заканчивающийся на '}' (0x7D), и нулевых байтов в конце нет.
-  // Для бинарных данных этот трюк не сработал бы — пришлось бы передавать
-  // длину из заголовка.
+    return DecryptResult::FAILED;
   while (!plaintext.empty() && plaintext.back() == 0)
     plaintext.pop_back();
   const std::string json(plaintext.begin(), plaintext.end());
   if (json.find("\"CID\":30025") == std::string::npos || json.find("\"RC\":0") == std::string::npos) {
     ESP_LOGW(TAG, "RWB1 rejected command: %.160s", json.c_str());
-    return false;
+    return DecryptResult::FAILED;
   }
-  const std::string marker = "\"Rsp\":\"";
-  const size_t start = json.find(marker);
+
+  if (this->current_cmd_no_[0] != '\0') {
+    static constexpr char CN_MARKER[] = "\"CmdNo\":\"";
+    const size_t cn_start = json.find(CN_MARKER);
+    if (cn_start != std::string::npos) {
+      const size_t cn_val = cn_start + sizeof(CN_MARKER) - 1;
+      const size_t cn_end = json.find('"', cn_val);
+      if (cn_end != std::string::npos) {
+        const size_t cn_len = cn_end - cn_val;
+        if (cn_len == 0) {
+          if (!this->cmd_no_echo_warned_) {
+            ESP_LOGW(TAG, "Response has empty CmdNo; publishing unverified");
+            this->cmd_no_echo_warned_ = true;
+          }
+        } else if (cn_len != 4 || memcmp(json.data() + cn_val, this->current_cmd_no_.data(), 4) != 0) {
+          ESP_LOGW(TAG, "Discarding stale response: CmdNo '%.*s' != '%s'",
+                   static_cast<int>(cn_len), json.data() + cn_val, this->current_cmd_no_.data());
+          return DecryptResult::STALE_CMD_NO;
+        }
+      }
+    }
+  }
+
+  static constexpr char RSP_MARKER[] = "\"Rsp\":\"";
+  const size_t start = json.find(RSP_MARKER);
   if (start == std::string::npos)
-    return false;
-  const size_t value_start = start + marker.size();
+    return DecryptResult::FAILED;
+  const size_t value_start = start + sizeof(RSP_MARKER) - 1;
   const size_t end = json.find('"', value_start);
   if (end == std::string::npos)
-    return false;
-  return this->hex_to_bytes_(json.substr(value_start, end - value_start), frame);
+    return DecryptResult::FAILED;
+  return this->hex_to_bytes_(json.substr(value_start, end - value_start), frame)
+             ? DecryptResult::OK
+             : DecryptResult::FAILED;
 }
 
 bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
   if (frame.size() < 5 || frame[0] != 0x05 || frame[1] != 0x03)
     return false;
-  // КРИТИЧНО: byte_count должен соответствовать фактическому размеру кадра.
-  // Иначе чтение words[i] по мусорному byte_count выйдет за границы буфера.
   const uint8_t byte_count = frame[2];
-  if (frame.size() != static_cast<size_t>(byte_count) + 5)  // 3 байта заголовка + данные + 2 байта CRC
+  if (frame.size() != static_cast<size_t>(byte_count) + 5)
     return false;
   const uint16_t expected_crc = frame[frame.size() - 2] | (static_cast<uint16_t>(frame[frame.size() - 1]) << 8);
   if (this->crc16_modbus_(frame.data(), frame.size() - 2) != expected_crc)
@@ -510,7 +586,6 @@ bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
 
   const size_t reg_count = byte_count / 2;
 
-  // RWB1 отдаёт регистры в Little-Endian (проверено на POW-HVM4.2M-24V).
   std::vector<uint16_t> words(reg_count);
   for (size_t i = 0; i < reg_count; i++)
     words[i] = frame[3 + i * 2] | (static_cast<uint16_t>(frame[4 + i * 2]) << 8);
@@ -530,16 +605,11 @@ bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
       return false;
   }
 }
-
-// Блок 4501–4521 (21 регистр) — оперативная телеметрия
 void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
   if (count < 21)
     return;
   const float pv1_v = (words[3] * 0.1f) < 5.0f ? 0.0f : (words[3] * 0.1f);
   const float pv2_v = (words[14] * 0.1f) < 5.0f ? 0.0f : (words[14] * 0.1f);
-
-  // Диагностика неизвестных регистров.
-  ESP_LOGD(TAG, "RAW 4501-4521 unknown: w[16]=%u, w[17]=%u", words[16], words[17]);
 
   if (this->status_sensor_ != nullptr) this->status_sensor_->publish_state(words[0]);
   if (this->status_text_sensor_ != nullptr)
@@ -548,27 +618,20 @@ void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
   if (this->grid_frequency_sensor_ != nullptr) this->grid_frequency_sensor_->publish_state(words[2] * 0.1f);
   if (this->pv_voltage_sensor_ != nullptr) this->pv_voltage_sensor_->publish_state(pv1_v);
   if (this->pv_current_sensor_ != nullptr) {
-    // NOTE: инвертор не отдаёт PV-ток отдельным регистром — считаем как P/V.
-    // Это оценка, а не измерение; при наличии карты регистров тока заменить.
     const float pv_i = (pv1_v > 10.0f && words[4] > 0) ? (static_cast<float>(words[4]) / pv1_v) : 0.0f;
     this->pv_current_sensor_->publish_state(pv_i);
   }
   if (this->pv_power_sensor_ != nullptr) this->pv_power_sensor_->publish_state(words[4]);
   if (this->pv2_voltage_sensor_ != nullptr) this->pv2_voltage_sensor_->publish_state(pv2_v);
   if (this->pv2_current_sensor_ != nullptr) {
-    // NOTE: см. комментарий выше про PV-ток — тоже оценка P/V.
     const float pv2_i = (pv2_v > 10.0f && words[15] > 0) ? (static_cast<float>(words[15]) / pv2_v) : 0.0f;
     this->pv2_current_sensor_->publish_state(pv2_i);
   }
   if (this->pv2_power_sensor_ != nullptr) this->pv2_power_sensor_->publish_state(words[15]);
   if (this->pv_total_power_sensor_ != nullptr)
     this->pv_total_power_sensor_->publish_state(static_cast<uint32_t>(words[4]) + static_cast<uint32_t>(words[15]));
-  ESP_LOGD(TAG, "RAW 4501: bat_v=%u soc=%u chg=%u dis=%u",
-           words[5], words[6], words[7], words[8]);
   if (this->battery_voltage_sensor_ != nullptr) this->battery_voltage_sensor_->publish_state(words[5] * 0.1f);
   if (this->battery_soc_sensor_ != nullptr) {
-    // clamp 0..100 — защита от мусорных значений в регистре.
-    // words[i] это uint16_t, отрицательных значений не бывает.
     float soc = static_cast<float>(words[6]);
     if (soc > 100.0f) soc = 100.0f;
     this->battery_soc_sensor_->publish_state(soc);
@@ -581,47 +644,43 @@ void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
   if (this->load_apparent_power_sensor_ != nullptr) this->load_apparent_power_sensor_->publish_state(words[11]);
   if (this->load_active_power_sensor_ != nullptr) this->load_active_power_sensor_->publish_state(words[12]);
   if (this->load_percent_sensor_ != nullptr) {
-    // clamp 0..100 — защита от мусорных значений в регистре.
-    // words[i] это uint16_t, отрицательных значений не бывает.
     float lp = static_cast<float>(words[13]);
     if (lp > 100.0f) lp = 100.0f;
     this->load_percent_sensor_->publish_state(lp);
   }
+  if (this->dc_temperature_sensor_ != nullptr) this->dc_temperature_sensor_->publish_state(words[16] * 0.1f);
   if (this->fault_code_sensor_ != nullptr) this->fault_code_sensor_->publish_state(words[18]);
-  if (this->output_source_priority_sensor_ != nullptr)
-    this->output_source_priority_sensor_->publish_state(words[19]);
   if (this->rated_power_sensor_ != nullptr) this->rated_power_sensor_->publish_state(words[20]);
 }
 
-// Блок 4522–4551 (30 регистров) — паспортные/конфигурационные параметры
 void RWB1BLE::publish_block_4522_(const uint16_t *w, size_t count) {
   if (count < 30)
     return;
 
   if (this->nominal_apparent_power_sensor_ != nullptr)
     this->nominal_apparent_power_sensor_->publish_state(w[0]);
-  // Масштабы в этом блоке НЕ однородны (подтверждено логами на POW-HVM4.2M-24V):
-  //   w[0] = VA (целые)        4200  → 4200 VA
-  //   w[1] = V  (целые)         230  → 230 V
-  //   w[2] = A  (целые)          18  → 18 A
-  //   w[3] = 0.1V               240  → 24.0 V
-  //   w[5] = 0.1Hz              500  → 50.0 Hz
-  // Остальные вольты ниже (w[22..27]) — тоже 0.1V.
   if (this->nominal_output_voltage_sensor_ != nullptr)
     this->nominal_output_voltage_sensor_->publish_state(w[1]);
   if (this->nominal_output_current_sensor_ != nullptr)
     this->nominal_output_current_sensor_->publish_state(w[2]);
   if (this->nominal_battery_voltage_sensor_ != nullptr)
     this->nominal_battery_voltage_sensor_->publish_state(w[3] * 0.1f);
+  if (this->nominal_grid_voltage_sensor_ != nullptr)
+    this->nominal_grid_voltage_sensor_->publish_state(w[4]);
   if (this->nominal_output_frequency_sensor_ != nullptr)
     this->nominal_output_frequency_sensor_->publish_state(w[5] * 0.1f);
+  if (this->nominal_grid_current_sensor_ != nullptr)
+    this->nominal_grid_current_sensor_->publish_state(w[6]);
   if (this->battery_pieces_sensor_ != nullptr)
     this->battery_pieces_sensor_->publish_state(w[7]);
-  // Grid Connected Switch: бит 0x0100 в w[8] = реле включено
   if (this->grid_connected_switch_sensor_ != nullptr)
     this->grid_connected_switch_sensor_->publish_state((w[8] & 0x0100) ? 1.0f : 0.0f);
   if (this->charger_source_priority_sensor_ != nullptr)
-    this->charger_source_priority_sensor_->publish_state(this->charger_priority_to_string_(w[15]));
+    this->charger_source_priority_sensor_->publish_state(this->charger_priority_to_string_(w[14]));
+  if (this->output_source_priority_sensor_ != nullptr)
+    this->output_source_priority_sensor_->publish_state(w[15]);
+  if (this->output_source_priority_text_sensor_ != nullptr)
+    this->output_source_priority_text_sensor_->publish_state(this->output_source_priority_to_string_(w[15]));
   if (this->battery_type_sensor_ != nullptr)
     this->battery_type_sensor_->publish_state(this->battery_type_to_string_(w[17]));
   if (this->max_charge_current_sensor_ != nullptr)
@@ -646,33 +705,13 @@ void RWB1BLE::publish_block_4522_(const uint16_t *w, size_t count) {
     this->equalization_timeout_sensor_->publish_state(w[29]);
 }
 
-// Блок 4552–4557 (6 регистров)
 void RWB1BLE::publish_block_4552_(const uint16_t *w, size_t count) {
   if (count < 6)
     return;
 
-  // Диагностика: маска + список установленных битов.
-  // ВАЖНО: bits_str инициализирован — иначе при w[1]==0 читалась бы
-  // неинициализированная память (UB).
-  char bits_str[80] = {0};
-  int pos = 0;
-  for (int b = 15; b >= 0 && pos < (int)sizeof(bits_str) - 4; b--) {
-    if (w[1] & (1u << b))
-      pos += snprintf(bits_str + pos, sizeof(bits_str) - pos, "b%d ", b);
-  }
-  ESP_LOGD(TAG, "RAW 4552-4557: [%u, 0x%04X, 0x%04X, %u, %u, %u] bits=[%s]",
-           w[0], w[1], w[2], w[3], w[4], w[5], bits_str);
-
   if (this->equalization_interval_sensor_ != nullptr)
     this->equalization_interval_sensor_->publish_state(w[0]);
 
-  // Битовые маски для POW-HVM4.2M-24V (уточнены по RAW-логам):
-  //   бит 5 (0x0020) = AC Active
-  //   бит 6 (0x0040) = Load Enabled
-  //   бит 8 (0x0100) = Grid relay ON (всегда при подключённой сети)
-  //   бит 10 (0x0400) = Charger source
-  // ВНИМАНИЕ: On Battery (0x0010) — пока ГИПОТЕЗА, требует подтверждения
-  // при отключении сети. Сенсор помечен entity_category: diagnostic.
   const uint16_t flags_4553 = w[1];
   if (this->binary_on_battery_sensor_ != nullptr)
     this->binary_on_battery_sensor_->publish_state((flags_4553 & 0x0010) != 0);
@@ -680,6 +719,10 @@ void RWB1BLE::publish_block_4552_(const uint16_t *w, size_t count) {
     this->binary_ac_active_sensor_->publish_state((flags_4553 & 0x0020) != 0);
   if (this->binary_load_enabled_sensor_ != nullptr)
     this->binary_load_enabled_sensor_->publish_state((flags_4553 & 0x0040) != 0);
+  if (this->binary_grid_relay_sensor_ != nullptr)
+    this->binary_grid_relay_sensor_->publish_state((flags_4553 & 0x0100) != 0);
+  if (this->binary_charger_source_sensor_ != nullptr)
+    this->binary_charger_source_sensor_->publish_state((flags_4553 & 0x0400) != 0);
 
   if (this->charger_status_sensor_ != nullptr)
     this->charger_status_sensor_->publish_state(this->charger_status_to_string_(w[3]));
@@ -699,7 +742,7 @@ std::string RWB1BLE::status_code_to_string_(uint16_t code) {
     case 6: return "Charging";
     default: {
       char buf[24];
-      snprintf(buf, sizeof(buf), "Unknown (%u)", code);
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
       return std::string(buf);
     }
   }
@@ -714,7 +757,7 @@ std::string RWB1BLE::battery_type_to_string_(uint16_t code) {
     case 4: return "LIB-485";
     default: {
       char buf[24];
-      snprintf(buf, sizeof(buf), "Type (%u)", code);
+      snprintf(buf, sizeof(buf), "Type (%u)", static_cast<unsigned>(code));
       return std::string(buf);
     }
   }
@@ -724,9 +767,12 @@ std::string RWB1BLE::charger_priority_to_string_(uint16_t code) {
   switch (code) {
     case 0: return "CSO";
     case 1: return "SNU";
-    case 2:
-    case 3: return "OSO";
-    default: return "OSO";
+    case 2: return "OSO";
+    default: {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
+      return std::string(buf);
+    }
   }
 }
 
@@ -736,12 +782,24 @@ std::string RWB1BLE::charger_status_to_string_(uint16_t code) {
     case 1: return "Idle";
     case 2: return "Active";
     case 10: return "Battery Not Connected";
-    // Код 11 подтверждён наблюдением: при физически отключённой батарее
-    // (2.0 V на клеммах, SoC=0, токи 0) инвертор отдаёт именно 11.
     case 11: return "No Battery";
     default: {
       char buf[24];
-      snprintf(buf, sizeof(buf), "Unknown (%u)", code);
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
+      return std::string(buf);
+    }
+  }
+}
+
+std::string RWB1BLE::output_source_priority_to_string_(uint16_t code) {
+  switch (code) {
+    case 0: return "USB";
+    case 1: return "SUB";
+    case 2: return "SBU";
+    case 3: return "MKS";
+    default: {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
       return std::string(buf);
     }
   }

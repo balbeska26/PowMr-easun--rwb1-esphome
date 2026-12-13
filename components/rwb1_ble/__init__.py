@@ -1,5 +1,7 @@
+# -*- coding: utf-8 -*-
 """Read-only EASUN RWB1 Bluetooth telemetry component."""
 
+import logging
 import os
 
 import esphome.codegen as cg
@@ -20,14 +22,12 @@ from esphome.const import (
     DEVICE_CLASS_BATTERY,
     DEVICE_CLASS_CURRENT,
     DEVICE_CLASS_DURATION,
-    DEVICE_CLASS_ENERGY,
     DEVICE_CLASS_FREQUENCY,
     DEVICE_CLASS_POWER,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_VOLTAGE,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
-    STATE_CLASS_TOTAL_INCREASING,
     UNIT_AMPERE,
     UNIT_CELSIUS,
     UNIT_HERTZ,
@@ -37,6 +37,8 @@ from esphome.const import (
     UNIT_WATT,
 )
 from esphome import pins
+
+_LOGGER = logging.getLogger(__name__)
 
 AUTO_LOAD = ["esp32_ble", "esp32_ble_client", "sensor", "text_sensor", "binary_sensor"]
 DEPENDENCIES = ["esp32", "esp32_ble_tracker"]
@@ -78,21 +80,26 @@ CONF_LOAD_APPARENT_POWER = "load_apparent_power"
 CONF_LOAD_ACTIVE_POWER = "load_active_power"
 CONF_LOAD_PERCENT = "load_percent"
 CONF_INVERTER_TEMPERATURE = "inverter_temperature"
+CONF_DC_TEMPERATURE = "dc_temperature"
 CONF_FAULT_CODE = "fault_code"
 CONF_OUTPUT_SOURCE_PRIORITY = "output_source_priority"
+CONF_OUTPUT_SOURCE_PRIORITY_TEXT = "output_source_priority_text"
 CONF_RATED_POWER = "rated_power"
 CONF_NOMINAL_OUTPUT_VOLTAGE = "nominal_output_voltage"
 CONF_NOMINAL_OUTPUT_CURRENT = "nominal_output_current"
 CONF_NOMINAL_OUTPUT_FREQUENCY = "nominal_output_frequency"
 CONF_NOMINAL_APPARENT_POWER = "nominal_apparent_power"
+CONF_NOMINAL_GRID_VOLTAGE = "nominal_grid_voltage"
+CONF_NOMINAL_GRID_CURRENT = "nominal_grid_current"
 CONF_GRID_CONNECTED_SWITCH = "grid_connected_switch"
-
 CONF_EQUALIZATION_INTERVAL = "equalization_interval"
 CONF_EQUALIZATION_TIMEOUT = "equalization_timeout"
 CONF_CHARGER_STATUS = "charger_status"
 CONF_BINARY_ON_BATTERY = "binary_on_battery"
 CONF_BINARY_AC_ACTIVE = "binary_ac_active"
 CONF_BINARY_LOAD_ENABLED = "binary_load_enabled"
+CONF_BINARY_GRID_RELAY = "binary_grid_relay"
+CONF_BINARY_CHARGER_SOURCE = "binary_charger_source"
 
 rwb1_ns = cg.esphome_ns.namespace("rwb1_ble")
 RWB1BLE = rwb1_ns.class_("RWB1BLE", esp32_ble_client.BLEClientBase)
@@ -161,6 +168,10 @@ SENSORS = {
         measurement(UNIT_CELSIUS, DEVICE_CLASS_TEMPERATURE, 1),
         "set_inverter_temperature_sensor",
     ),
+    CONF_DC_TEMPERATURE: (
+        measurement(UNIT_CELSIUS, DEVICE_CLASS_TEMPERATURE, 1),
+        "set_dc_temperature_sensor",
+    ),
     CONF_FAULT_CODE: (sensor.sensor_schema(accuracy_decimals=0), "set_fault_code_sensor"),
     CONF_OUTPUT_SOURCE_PRIORITY: (
         sensor.sensor_schema(accuracy_decimals=0),
@@ -171,6 +182,8 @@ SENSORS = {
     CONF_NOMINAL_OUTPUT_CURRENT: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_nominal_output_current_sensor"),
     CONF_NOMINAL_OUTPUT_FREQUENCY: (diag_sensor(UNIT_HERTZ, DEVICE_CLASS_FREQUENCY, 1), "set_nominal_output_frequency_sensor"),
     CONF_NOMINAL_APPARENT_POWER: (diag_sensor("VA", DEVICE_CLASS_APPARENT_POWER, 0), "set_nominal_apparent_power_sensor"),
+    CONF_NOMINAL_GRID_VOLTAGE: (diag_sensor(UNIT_VOLT, DEVICE_CLASS_VOLTAGE, 1), "set_nominal_grid_voltage_sensor"),
+    CONF_NOMINAL_GRID_CURRENT: (diag_sensor(UNIT_AMPERE, DEVICE_CLASS_CURRENT, 1), "set_nominal_grid_current_sensor"),
     CONF_GRID_CONNECTED_SWITCH: (
         sensor.sensor_schema(accuracy_decimals=0, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
         "set_grid_connected_switch_sensor",
@@ -178,12 +191,17 @@ SENSORS = {
     CONF_EQUALIZATION_INTERVAL: (diag_sensor("d", None, 0), "set_equalization_interval_sensor"),
     CONF_EQUALIZATION_TIMEOUT: (diag_sensor(UNIT_MINUTE, DEVICE_CLASS_DURATION, 0), "set_equalization_timeout_sensor"),
 }
-
-
 def validate_identity(config):
-    if CONF_DTU_ID not in config and not os.environ.get("RWB1_AES_KEY_HEX"):
+    has_dtu = CONF_DTU_ID in config
+    has_env = bool(os.environ.get("RWB1_AES_KEY_HEX"))
+    if not has_dtu and not has_env:
         raise cv.Invalid(
             "either dtu_id must be set or RWB1_AES_KEY_HEX environment variable must be provided"
+        )
+    if has_dtu and has_env:
+        _LOGGER.warning(
+            "Both dtu_id and RWB1_AES_KEY_HEX are set; dtu_id takes precedence, "
+            "RWB1_AES_KEY_HEX is ignored"
         )
     return config
 
@@ -203,6 +221,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_UPDATE_INTERVAL, default="30s"): validate_update_interval,
             cv.Optional(CONF_ACTIVITY_LED): pins.gpio_output_pin_schema,
             cv.Optional(CONF_STATUS_TEXT): text_sensor.text_sensor_schema(),
+            cv.Optional(CONF_OUTPUT_SOURCE_PRIORITY_TEXT): text_sensor.text_sensor_schema(),
             cv.Optional(CONF_BATTERY_TYPE): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
@@ -212,14 +231,20 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CHARGER_STATUS): text_sensor.text_sensor_schema(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
-            cv.Optional(CONF_BINARY_ON_BATTERY): binary_sensor.binary_sensor_schema(
-                device_class=DEVICE_CLASS_POWER
-            ),
+            cv.Optional(CONF_BINARY_ON_BATTERY): binary_sensor.binary_sensor_schema(),
             cv.Optional(CONF_BINARY_AC_ACTIVE): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_POWER
             ),
             cv.Optional(CONF_BINARY_LOAD_ENABLED): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_POWER
+            ),
+            cv.Optional(CONF_BINARY_GRID_RELAY): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_POWER,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_BINARY_CHARGER_SOURCE): binary_sensor.binary_sensor_schema(
+                device_class=DEVICE_CLASS_POWER,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             **{cv.Optional(key): schema for key, (schema, _setter) in SENSORS.items()},
         }
@@ -253,6 +278,10 @@ async def to_code(config):
         sens = await text_sensor.new_text_sensor(config[CONF_STATUS_TEXT])
         cg.add(var.set_status_text_sensor(sens))
 
+    if CONF_OUTPUT_SOURCE_PRIORITY_TEXT in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_OUTPUT_SOURCE_PRIORITY_TEXT])
+        cg.add(var.set_output_source_priority_text_sensor(sens))
+
     if CONF_BATTERY_TYPE in config:
         sens = await text_sensor.new_text_sensor(config[CONF_BATTERY_TYPE])
         cg.add(var.set_battery_type_sensor(sens))
@@ -274,8 +303,15 @@ async def to_code(config):
     if CONF_BINARY_LOAD_ENABLED in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_LOAD_ENABLED])
         cg.add(var.set_binary_load_enabled_sensor(sens))
+    if CONF_BINARY_GRID_RELAY in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_GRID_RELAY])
+        cg.add(var.set_binary_grid_relay_sensor(sens))
+    if CONF_BINARY_CHARGER_SOURCE in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BINARY_CHARGER_SOURCE])
+        cg.add(var.set_binary_charger_source_sensor(sens))
 
     for key, (_schema, setter) in SENSORS.items():
         if key in config:
             sens = await sensor.new_sensor(config[key])
             cg.add(getattr(var, setter)(sens))
+

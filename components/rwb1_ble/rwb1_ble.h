@@ -15,6 +15,8 @@ namespace esphome::rwb1_ble {
 
 namespace espbt = esphome::esp32_ble_tracker;
 
+static constexpr size_t POLL_BLOCK_COUNT = 3;
+
 class RWB1BLE : public esp32_ble_client::BLEClientBase {
  public:
   void setup() override;
@@ -67,13 +69,19 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void set_load_active_power_sensor(sensor::Sensor *sensor) { this->load_active_power_sensor_ = sensor; }
   void set_load_percent_sensor(sensor::Sensor *sensor) { this->load_percent_sensor_ = sensor; }
   void set_inverter_temperature_sensor(sensor::Sensor *sensor) { this->inverter_temperature_sensor_ = sensor; }
+  void set_dc_temperature_sensor(sensor::Sensor *sensor) { this->dc_temperature_sensor_ = sensor; }
   void set_fault_code_sensor(sensor::Sensor *sensor) { this->fault_code_sensor_ = sensor; }
   void set_output_source_priority_sensor(sensor::Sensor *sensor) { this->output_source_priority_sensor_ = sensor; }
+  void set_output_source_priority_text_sensor(text_sensor::TextSensor *sensor) {
+    this->output_source_priority_text_sensor_ = sensor;
+  }
   void set_rated_power_sensor(sensor::Sensor *sensor) { this->rated_power_sensor_ = sensor; }
   void set_nominal_output_voltage_sensor(sensor::Sensor *sensor) { this->nominal_output_voltage_sensor_ = sensor; }
   void set_nominal_output_current_sensor(sensor::Sensor *sensor) { this->nominal_output_current_sensor_ = sensor; }
   void set_nominal_output_frequency_sensor(sensor::Sensor *sensor) { this->nominal_output_frequency_sensor_ = sensor; }
   void set_nominal_apparent_power_sensor(sensor::Sensor *sensor) { this->nominal_apparent_power_sensor_ = sensor; }
+  void set_nominal_grid_voltage_sensor(sensor::Sensor *sensor) { this->nominal_grid_voltage_sensor_ = sensor; }
+  void set_nominal_grid_current_sensor(sensor::Sensor *sensor) { this->nominal_grid_current_sensor_ = sensor; }
   void set_grid_connected_switch_sensor(sensor::Sensor *sensor) { this->grid_connected_switch_sensor_ = sensor; }
 
   void set_equalization_interval_sensor(sensor::Sensor *sensor) { this->equalization_interval_sensor_ = sensor; }
@@ -84,18 +92,28 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   void set_binary_load_enabled_sensor(binary_sensor::BinarySensor *sensor) {
     this->binary_load_enabled_sensor_ = sensor;
   }
-
+  void set_binary_grid_relay_sensor(binary_sensor::BinarySensor *sensor) { this->binary_grid_relay_sensor_ = sensor; }
+  void set_binary_charger_source_sensor(binary_sensor::BinarySensor *sensor) {
+    this->binary_charger_source_sensor_ = sensor;
+  }
  protected:
+  enum class DecryptResult : uint8_t {
+    OK,
+    STALE_CMD_NO,
+    FAILED,
+  };
+
   bool prepare_request_();
   void send_next_fragment_();
   void consume_fragment_(const uint8_t *data, size_t length);
-  bool decrypt_response_(const std::vector<uint8_t> &message, std::vector<uint8_t> &frame);
+  DecryptResult decrypt_response_(const std::vector<uint8_t> &message, std::vector<uint8_t> &frame);
   bool publish_modbus_(const std::vector<uint8_t> &frame);
   void blink_activity_();
   static std::string status_code_to_string_(uint16_t code);
   static std::string battery_type_to_string_(uint16_t code);
   static std::string charger_priority_to_string_(uint16_t code);
   static std::string charger_status_to_string_(uint16_t code);
+  static std::string output_source_priority_to_string_(uint16_t code);
   static uint16_t crc16_modbus_(const uint8_t *data, size_t length);
   static bool hex_to_bytes_(const std::string &hex, std::vector<uint8_t> &out);
 
@@ -106,19 +124,24 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   std::string dtu_id_;
   std::array<uint8_t, 16> key_{};
   bool key_configured_{false};
+  bool key_hex_requested_{false};
   uint32_t update_interval_{30000};
   uint32_t last_poll_{0};
-  uint32_t channel_ready_at_{0};   // ← добавить: millis() момента REG_FOR_NOTIFY_OK
+  uint32_t channel_ready_at_{0};
   uint32_t request_started_{0};
   uint32_t last_connect_attempt_{0};
+  uint32_t last_tx_ms_{0};
   uint16_t write_handle_{0};
-  uint16_t indicate_handle_{0};
-  // Тип записи FED5 — определяется по свойствам характеристики после discovery.
+  uint16_t notify_handle_{0};
   esp_gatt_write_type_t write_type_{ESP_GATT_WRITE_TYPE_RSP};
   bool notify_registered_{false};
   bool request_pending_{false};
   uint8_t timeout_count_{0};
   uint8_t poll_block_index_{0};
+  std::array<bool, POLL_BLOCK_COUNT> block_done_{};
+  std::array<uint8_t, POLL_BLOCK_COUNT> block_attempts_{};
+  std::array<char, 5> current_cmd_no_{};
+  bool cmd_no_echo_warned_{false};
 
   std::vector<std::vector<uint8_t>> tx_fragments_;
   size_t tx_index_{0};
@@ -160,13 +183,17 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   sensor::Sensor *load_active_power_sensor_{nullptr};
   sensor::Sensor *load_percent_sensor_{nullptr};
   sensor::Sensor *inverter_temperature_sensor_{nullptr};
+  sensor::Sensor *dc_temperature_sensor_{nullptr};
   sensor::Sensor *fault_code_sensor_{nullptr};
   sensor::Sensor *output_source_priority_sensor_{nullptr};
+  text_sensor::TextSensor *output_source_priority_text_sensor_{nullptr};
   sensor::Sensor *rated_power_sensor_{nullptr};
   sensor::Sensor *nominal_output_voltage_sensor_{nullptr};
   sensor::Sensor *nominal_output_current_sensor_{nullptr};
   sensor::Sensor *nominal_output_frequency_sensor_{nullptr};
   sensor::Sensor *nominal_apparent_power_sensor_{nullptr};
+  sensor::Sensor *nominal_grid_voltage_sensor_{nullptr};
+  sensor::Sensor *nominal_grid_current_sensor_{nullptr};
   sensor::Sensor *grid_connected_switch_sensor_{nullptr};
 
   sensor::Sensor *equalization_interval_sensor_{nullptr};
@@ -175,6 +202,8 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
   binary_sensor::BinarySensor *binary_on_battery_sensor_{nullptr};
   binary_sensor::BinarySensor *binary_ac_active_sensor_{nullptr};
   binary_sensor::BinarySensor *binary_load_enabled_sensor_{nullptr};
+  binary_sensor::BinarySensor *binary_grid_relay_sensor_{nullptr};
+  binary_sensor::BinarySensor *binary_charger_source_sensor_{nullptr};
 };
 
 }  // namespace esphome::rwb1_ble
