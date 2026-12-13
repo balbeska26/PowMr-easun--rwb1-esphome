@@ -1,12 +1,15 @@
 substitutions:
   device_name: powmr-rwb1
   friendly_name: PowMr Inverter RWB1
-  # ВНИМАНИЕ: при опросе 3 блоков (POLL_BLOCKS) каждый конкретный блок
-  # обновляется раз в 3 * update_interval. При 5s: блок 4501 — 0/15/30s,
-  # блок 4522 — 5/20/35s, блок 4552 — 10/25/40s. Для интеграторов
-  # (integration: left) это даёт ~0.1% ошибки на 15-секундном окне.
+  # Опрос: 2 регулярных блока (4501, 4552) в ротации + 1 паспортный (4522)
+  # один раз сразу после каждого подключения. При 5s: блок 4501 — 0/10/20s,
+  # блок 4552 — 5/15/25s; паспорт — 1 раз после реконнекта (при разрыве
+  # связи данные обновятся). Для интеграторов (integration: left) это даёт
+  # ~0.1% ошибки на 10-секундном окне.
   update_interval: 5s
   activity_led_pin: GPIO8
+  # 8.5 dB — намеренное снижение мощности Wi-Fi ради стабильности BLE
+  # (общий радио-тракт). Если появляются обрывы API/OTA — поднять к 17–20 dB.
   wifi_output_power: 8.5dB
 
 esphome:
@@ -57,6 +60,11 @@ external_components:
     components: [rwb1_ble]
     refresh: 1d
 
+# MAC-фильтр сознательно не используется: parse_device() матчит по префиксу
+# "SSL_" в имени. Инвертор может сменить MAC после перепрошивки или замены
+# BLE-модуля, а префикс имени остаётся стабильным. Цена — при нескольких
+# RWB1 в эфире возможна коллизия; в квартирных условиях (радиус BLE ~10 м)
+# это теоретический риск, а не практический.
 esp32_ble_tracker:
   scan_parameters:
     interval: 320ms
@@ -87,6 +95,7 @@ rwb1_ble:
     name: PV Voltage
   pv_current:
     name: PV Current
+    entity_category: diagnostic   # P/V-оценка (инвертор не отдаёт PV-ток отдельно)
   pv_power:
     name: PV Power
     id: pv_power_sensor
@@ -94,6 +103,7 @@ rwb1_ble:
     name: PV2 Voltage
   pv2_current:
     name: PV2 Current
+    entity_category: diagnostic   # P/V-оценка (см. выше)
   pv2_power:
     name: PV2 Power
   pv_total_power:
@@ -125,13 +135,20 @@ rwb1_ble:
     name: Fault Code
     id: fault_code_sensor
     entity_category: diagnostic
+  # Numeric-версия для автоматизаций; на главной карточке HA видна
+  # текстовая версия (output_source_priority_text) ниже.
   output_source_priority:
-    name: Output Source Priority
+    name: Output Source Priority Code
+    id: output_source_priority_code
     entity_category: diagnostic
+  output_source_priority_text:
+    name: Output Source Priority
   rated_power:
     name: Rated Power
 
   # === Паспортные и конфигурационные параметры (блок 4522–4551) ===
+  # Опрашиваются ОДИН РАЗ после каждого подключения — значения статичны,
+  # читать их каждые N секунд нет смысла. При разрыве BLE данные обновятся.
   battery_type:
     name: Battery Type
   battery_pieces:
@@ -171,6 +188,16 @@ rwb1_ble:
     name: Nominal Apparent Power
   grid_connected_switch:
     name: Grid Connected Switch
+  dc_temperature:
+    name: DC-DC Temperature
+  nominal_grid_voltage:
+    name: Nominal Grid Voltage
+  nominal_grid_current:
+    name: Nominal Grid Current
+  binary_grid_relay:
+    name: Grid Relay
+  binary_charger_source:
+    name: Charger Source	
   # grid_connected_current_set — write-only, в Modbus не отдаётся,
   # и в C++ не используется; удалён из схемы и заголовка.
 
