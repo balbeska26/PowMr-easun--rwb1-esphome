@@ -33,13 +33,29 @@ struct PollBlock {
   uint16_t count;
   bool once_per_connection;
 };
+
 static constexpr PollBlock POLL_BLOCKS[POLL_BLOCK_COUNT] = {
-    {0x1195, 21, false},  // 4501–4521 оперативная телеметрия
-    {0x11AA, 30, true},   // 4522–4551 паспорт/конфиг — 1 раз на соединение
-    {0x11C8,  6, false},  // 4552–4557 interval, flags, charger_status, temperature
+    {0x1195, 21, false},  // 0: 4501-4521 operational
+    {0x11AA, 30, true},   // 1: 4522-4551 passport/config (once per connection)
+    {0x11C8,  6, false},  // 2: 4552-4557 status/flags/temperature
+    {0x11B1,  2, false},  // 3: 4529-4530 fault code + grid relay
+    {0x11D3,  2, false},  // 4: 4563-4564 PV2 (optional, enable_pv2)
 };
 static_assert(sizeof(POLL_BLOCKS) / sizeof(POLL_BLOCKS[0]) == POLL_BLOCK_COUNT,
               "POLL_BLOCK_COUNT must match POLL_BLOCKS array size");
+
+static constexpr uint8_t DEBUG_BLOCK_COUNT = 6;
+static constexpr PollBlock DEBUG_BLOCKS[DEBUG_BLOCK_COUNT] = {
+    {0x1195, 14, false},  // 4501-4514
+    {0x11A3, 14, false},  // 4515-4528
+    {0x11B1, 14, false},  // 4529-4542
+    {0x11BF, 14, false},  // 4543-4556
+    {0x11CD, 14, false},  // 4557-4570
+    {0x11DB, 14, false},  // 4571-4584
+};
+
+static constexpr uint8_t BLOCK_IDX_FAULT_GRID = 3;
+static constexpr uint8_t BLOCK_IDX_PV2 = 4;
 
 void RWB1BLE::setup() {
   BLEClientBase::setup();
@@ -59,28 +75,27 @@ void RWB1BLE::setup() {
       return;
     }
     const std::string key_input = this->dtu_id_ + "SEC_";
-    if (mbedtls_md5(reinterpret_cast<const unsigned char *>(key_input.data()), key_input.size(), this->key_.data()) !=
-        0) {
+    if (mbedtls_md5(reinterpret_cast<const unsigned char *>(key_input.data()), key_input.size(), this->key_.data()) != 0) {
       ESP_LOGE(TAG, "Could not derive the local key");
       this->mark_failed();
       return;
     }
   }
-  ESP_LOGI(TAG, "Read-only RWB1 BLE telemetry component started");
+  ESP_LOGI(TAG, "Read-only RWB1 BLE telemetry component started (PV2 %s, debug_dump %s)",
+           this->pv2_enabled_ ? "enabled" : "disabled",
+           this->debug_dump_ ? "ON" : "off");
 }
 
 void RWB1BLE::set_key_hex(const std::string &key_hex) {
   this->key_hex_requested_ = true;
   std::vector<uint8_t> key;
   if (!this->hex_to_bytes_(key_hex, key)) {
-    ESP_LOGE(TAG, "RWB1_AES_KEY_HEX is not valid hex (got %u chars)",
-             static_cast<unsigned>(key_hex.size()));
+    ESP_LOGE(TAG, "RWB1_AES_KEY_HEX is not valid hex (got %u chars)", static_cast<unsigned>(key_hex.size()));
     return;
   }
   if (key.size() != this->key_.size()) {
     ESP_LOGE(TAG, "RWB1_AES_KEY_HEX must be %u hex chars (16 bytes), got %u",
-             static_cast<unsigned>(this->key_.size() * 2),
-             static_cast<unsigned>(key_hex.size()));
+             static_cast<unsigned>(this->key_.size() * 2), static_cast<unsigned>(key_hex.size()));
     return;
   }
   std::copy(key.begin(), key.end(), this->key_.begin());
@@ -90,12 +105,13 @@ void RWB1BLE::set_key_hex(const std::string &key_hex) {
 void RWB1BLE::dump_config() {
   ESP_LOGCONFIG(TAG, "EASUN RWB1 BLE (read-only):");
   ESP_LOGCONFIG(TAG, "  Update interval: %lu ms", static_cast<unsigned long>(this->update_interval_));
-  ESP_LOGCONFIG(TAG, "  Discovery: automatic by SSL_ prefix (backoff %lu ms)",
-                static_cast<unsigned long>(CONNECT_BACKOFF_MS));
-  ESP_LOGCONFIG(TAG, "  Key source: %s",
-                this->key_hex_requested_ ? "explicit RWB1_AES_KEY_HEX" : "derived from dtu_id");
+  ESP_LOGCONFIG(TAG, "  Discovery: automatic by SSL_ prefix (backoff %lu ms)", static_cast<unsigned long>(CONNECT_BACKOFF_MS));
+  ESP_LOGCONFIG(TAG, "  Key source: %s", this->key_hex_requested_ ? "explicit RWB1_AES_KEY_HEX" : "derived from dtu_id");
   ESP_LOGCONFIG(TAG, "  Configuration writes: disabled");
+  ESP_LOGCONFIG(TAG, "  PV2 polling (4563-4564): %s", this->pv2_enabled_ ? "enabled" : "disabled");
+  ESP_LOGCONFIG(TAG, "  Debug dump (4501-4584 raw): %s", this->debug_dump_ ? "ON" : "off");
 }
+
 bool RWB1BLE::parse_device(const espbt::ESPBTDevice &device) {
   if (this->state() != espbt::ClientState::IDLE)
     return false;
@@ -173,10 +189,8 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       ESP_LOGI(TAG, "MTU negotiated: %u", param->cfg_mtu.mtu);
       break;
     case ESP_GATTC_SEARCH_CMPL_EVT: {
-      auto *write = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID),
-                                             espbt::ESPBTUUID::from_uint16(WRITE_UUID));
-      auto *notify = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID),
-                                              espbt::ESPBTUUID::from_uint16(NOTIFY_UUID));
+      auto *write = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID), espbt::ESPBTUUID::from_uint16(WRITE_UUID));
+      auto *notify = this->get_characteristic(espbt::ESPBTUUID::from_uint16(SERVICE_UUID), espbt::ESPBTUUID::from_uint16(NOTIFY_UUID));
       if (write == nullptr || notify == nullptr) {
         ESP_LOGE(TAG, "FED5/FED6 characteristics not found");
         this->status_set_error();
@@ -196,10 +210,8 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
         this->write_type_ = ESP_GATT_WRITE_TYPE_RSP;
         ESP_LOGI(TAG, "FED5 supports WRITE_RSP; using acknowledged writes");
       }
-      const auto status = esp_ble_gattc_register_for_notify(gattc_if, this->get_remote_bda(),
-                                                            this->notify_handle_);
-      if (status != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to register for notifications, status=%d", status);
+      if (esp_ble_gattc_register_for_notify(gattc_if, this->get_remote_bda(), this->notify_handle_) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register for notifications");
         this->status_set_error();
         this->disconnect();
       }
@@ -209,8 +221,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       if (param->reg_for_notify.handle == this->notify_handle_) {
         this->notify_registered_ = param->reg_for_notify.status == ESP_GATT_OK;
         if (this->notify_registered_) {
-          ESP_LOGI(TAG, "RWB1 telemetry channel ready (first poll in %u ms)",
-                   static_cast<unsigned>(FIRST_POLL_DELAY_MS));
+          ESP_LOGI(TAG, "RWB1 telemetry channel ready (first poll in %u ms)", static_cast<unsigned>(FIRST_POLL_DELAY_MS));
           this->channel_ready_at_ = millis();
           this->last_poll_ = 0;
         } else {
@@ -221,35 +232,29 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       }
       break;
     case ESP_GATTC_WRITE_CHAR_EVT:
-      if (param->write.handle == this->write_handle_) {
-        ESP_LOGD(TAG, "WRITE_CHAR: handle=0x%04X status=%d pending=%d",
-                 param->write.handle, param->write.status, this->request_pending_);
-        if (this->request_pending_) {
-          if (param->write.status != ESP_GATT_OK) {
-            ESP_LOGW(TAG, "Write fragment failed, status=%d", param->write.status);
-            this->request_pending_ = false;
-            this->tx_fragments_.clear();
-            this->tx_index_ = 0;
-            this->last_tx_ms_ = 0;
-            this->rx_fragments_.clear();
-            this->rx_total_ = 0;
-            this->status_set_warning();
-            if (++this->timeout_count_ >= 3) {
-              ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
-              this->timeout_count_ = 0;
-              this->last_connect_attempt_ = millis();
-              this->disconnect();
-            }
-          } else {
-            this->send_next_fragment_();
+      if (param->write.handle == this->write_handle_ && this->request_pending_) {
+        if (param->write.status != ESP_GATT_OK) {
+          ESP_LOGW(TAG, "Write fragment failed, status=%d", param->write.status);
+          this->request_pending_ = false;
+          this->tx_fragments_.clear();
+          this->tx_index_ = 0;
+          this->last_tx_ms_ = 0;
+          this->rx_fragments_.clear();
+          this->rx_total_ = 0;
+          this->status_set_warning();
+          if (++this->timeout_count_ >= 3) {
+            ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
+            this->timeout_count_ = 0;
+            this->last_connect_attempt_ = millis();
+            this->disconnect();
           }
+        } else {
+          this->send_next_fragment_();
         }
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
       if (param->notify.handle == this->notify_handle_) {
-        ESP_LOGD(TAG, "NOTIFY_EVT: handle=0x%04X len=%u pending=%d",
-                 param->notify.handle, param->notify.value_len, this->request_pending_);
         this->consume_fragment_(param->notify.value, param->notify.value_len);
       } else {
         ESP_LOGW(TAG, "Ignoring NOTIFY_EVT on unexpected handle 0x%04X", param->notify.handle);
@@ -268,9 +273,13 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       this->rx_fragments_.clear();
       this->rx_total_ = 0;
       this->poll_block_index_ = 0;
+      this->current_block_idx_ = 0;
+      this->debug_block_index_ = 0;
+      this->current_block_start_ = 0;
       this->block_done_.fill(false);
       this->block_attempts_.fill(0);
       this->current_cmd_no_.fill('\0');
+      this->cmd_no_echo_warned_ = false;
       break;
     default:
       break;
@@ -282,40 +291,54 @@ bool RWB1BLE::prepare_request_() {
   if (this->write_handle_ == 0)
     return false;
 
-  size_t idx = POLL_BLOCK_COUNT;
-  for (size_t i = 0; i < POLL_BLOCK_COUNT; i++) {
-    if (POLL_BLOCKS[i].once_per_connection && !this->block_done_[i]) {
-      idx = i;
-      break;
+  size_t idx;
+  const PollBlock *blk_ptr;
+
+  if (this->debug_dump_) {
+    idx = this->debug_block_index_;
+    this->debug_block_index_ = static_cast<uint8_t>((this->debug_block_index_ + 1) % DEBUG_BLOCK_COUNT);
+    blk_ptr = &DEBUG_BLOCKS[idx];
+  } else {
+    idx = POLL_BLOCK_COUNT;
+    for (size_t i = 0; i < POLL_BLOCK_COUNT; i++) {
+      if (POLL_BLOCKS[i].once_per_connection && !this->block_done_[i]) {
+        idx = i;
+        break;
+      }
     }
-  }
-  if (idx == POLL_BLOCK_COUNT) {
-    for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
-      size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
-      if (!POLL_BLOCKS[j].once_per_connection) {
+    if (idx == POLL_BLOCK_COUNT) {
+      for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
+        size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
+        if (POLL_BLOCKS[j].once_per_connection)
+          continue;
+        if (j == BLOCK_IDX_PV2 && !this->pv2_enabled_)
+          continue;
         idx = j;
         break;
       }
     }
-  }
-  if (idx == POLL_BLOCK_COUNT) {
-    ESP_LOGW(TAG, "No block to poll — internal error (all blocks done?)");
-    return false;
-  }
-  if (POLL_BLOCKS[idx].once_per_connection &&
-      ++this->block_attempts_[idx] > ONCE_BLOCK_MAX_ATTEMPTS) {
-    ESP_LOGW(TAG, "Block 0x%04X: %u attempts failed; skipping until reconnect",
-             POLL_BLOCKS[idx].start, static_cast<unsigned>(ONCE_BLOCK_MAX_ATTEMPTS));
-    this->block_done_[idx] = true;
-    for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
-      size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
-      if (!POLL_BLOCKS[j].once_per_connection) {
+    if (idx == POLL_BLOCK_COUNT) {
+      ESP_LOGW(TAG, "No block to poll — internal error");
+      return false;
+    }
+    if (POLL_BLOCKS[idx].once_per_connection && ++this->block_attempts_[idx] > ONCE_BLOCK_MAX_ATTEMPTS) {
+      ESP_LOGW(TAG, "Block 0x%04X: %u attempts failed; skipping until reconnect",
+               POLL_BLOCKS[idx].start, static_cast<unsigned>(ONCE_BLOCK_MAX_ATTEMPTS));
+      this->block_done_[idx] = true;
+      for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
+        size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
+        if (POLL_BLOCKS[j].once_per_connection)
+          continue;
+        if (j == BLOCK_IDX_PV2 && !this->pv2_enabled_)
+          continue;
         idx = j;
         break;
       }
     }
+    blk_ptr = &POLL_BLOCKS[idx];
   }
-  const PollBlock &blk = POLL_BLOCKS[idx];
+
+  const PollBlock &blk = *blk_ptr;
 
   static constexpr char ALPHANUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
   static constexpr uint32_t CHARSET = sizeof(ALPHANUM) - 1;
@@ -360,8 +383,7 @@ bool RWB1BLE::prepare_request_() {
   mbedtls_aes_init(&aes);
   int result = mbedtls_aes_setkey_enc(&aes, this->key_.data(), 128);
   if (result == 0)
-    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, padded.size(), iv.data(), padded.data(),
-                                   encrypted.data());
+    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, padded.size(), iv.data(), padded.data(), encrypted.data());
   mbedtls_aes_free(&aes);
   if (result != 0) {
     ESP_LOGE(TAG, "Failed to encrypt request");
@@ -393,13 +415,13 @@ bool RWB1BLE::prepare_request_() {
   }
   this->tx_index_ = 0;
   this->current_cmd_no_ = cmd_no;
+  this->current_block_idx_ = static_cast<uint8_t>(idx);
+  this->current_block_start_ = blk.start;
   this->request_pending_ = true;
   this->request_started_ = millis();
-  ESP_LOGD(TAG, "Prepare request: block=0x%04X count=%u once=%d, mtu=%u, payload=%u, fragments=%u",
-           blk.start, blk.count, static_cast<int>(blk.once_per_connection),
-           mtu, static_cast<unsigned>(fragment_payload), static_cast<unsigned>(total));
   return true;
 }
+
 void RWB1BLE::send_next_fragment_() {
   if (!this->request_pending_ || this->tx_index_ >= this->tx_fragments_.size())
     return;
@@ -409,8 +431,7 @@ void RWB1BLE::send_next_fragment_() {
                                                ESP_GATT_AUTH_REQ_NONE);
   if (status != ESP_OK) {
     ESP_LOGW(TAG, "Could not send fragment %u/%u, status=%d",
-             static_cast<unsigned>(this->tx_index_ + 1),
-             static_cast<unsigned>(this->tx_fragments_.size()), status);
+             static_cast<unsigned>(this->tx_index_ + 1), static_cast<unsigned>(this->tx_fragments_.size()), status);
     this->request_pending_ = false;
     this->tx_fragments_.clear();
     this->tx_index_ = 0;
@@ -428,34 +449,22 @@ void RWB1BLE::send_next_fragment_() {
     this->tx_index_++;
     this->last_tx_ms_ = millis();
     this->blink_activity_();
-    if (this->tx_index_ >= this->tx_fragments_.size()) {
-      ESP_LOGD(TAG, "All %u fragments sent; waiting for notification",
-               static_cast<unsigned>(this->tx_fragments_.size()));
-    }
   }
 }
 
 void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
-  if (!this->request_pending_) {
-    ESP_LOGD(TAG, "Ignoring notification (%u bytes): no pending request", static_cast<unsigned>(length));
+  if (!this->request_pending_ || length < 3)
     return;
-  }
-  if (length < 3) {
-    ESP_LOGW(TAG, "Notification too short: %u bytes", static_cast<unsigned>(length));
-    return;
-  }
   const uint8_t index = data[0];
   const uint8_t total = data[1];
   const uint8_t payload_length = data[2];
-  ESP_LOGD(TAG, "RX fragment %u/%u, payload=%u", index, total, payload_length);
-  if (index == 0 || total == 0 || total > MAX_RX_FRAGMENTS || index > total ||
-      payload_length != length - 3) {
+  if (index == 0 || total == 0 || total > MAX_RX_FRAGMENTS || index > total || payload_length != length - 3) {
     ESP_LOGW(TAG, "Malformed fragment (index=%u, total=%u, payload=%u, len=%u), dropped",
              static_cast<unsigned>(index), static_cast<unsigned>(total),
              static_cast<unsigned>(payload_length), static_cast<unsigned>(length));
     return;
   }
-  if (index == 1 || total != this->rx_total_) {
+  if (total != this->rx_total_ || this->rx_fragments_.empty()) {
     this->rx_total_ = total;
     this->rx_fragments_.assign(total, {});
   }
@@ -475,30 +484,24 @@ void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
   std::vector<uint8_t> frame;
   const auto result = this->decrypt_response_(message, frame);
   if (result == DecryptResult::STALE_CMD_NO) {
-    ESP_LOGD(TAG, "Ignoring stale response; current request still pending");
+    ESP_LOGD(TAG, "Ignoring stale response");
     return;
   }
   if (result == DecryptResult::OK) {
     this->timeout_count_ = 0;
     if (this->publish_modbus_(frame)) {
       this->status_clear_warning();
-      ESP_LOGV(TAG, "Telemetry validated: CRC valid");
-      const size_t resp_regs = frame[2] / 2;
-      for (size_t i = 0; i < POLL_BLOCK_COUNT; i++) {
-        if (POLL_BLOCKS[i].count == resp_regs) {
-          if (POLL_BLOCKS[i].once_per_connection) {
-            this->block_done_[i] = true;
-            ESP_LOGI(TAG, "Block 0x%04X (passport/config) received; will not re-poll until reconnect",
-                     POLL_BLOCKS[i].start);
-          } else {
-            this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
-          }
-          break;
+      if (!this->debug_dump_ && this->current_block_idx_ < POLL_BLOCK_COUNT) {
+        const size_t i = this->current_block_idx_;
+        if (POLL_BLOCKS[i].once_per_connection) {
+          this->block_done_[i] = true;
+          ESP_LOGI(TAG, "Block 0x%04X (passport/config) received; will not re-poll until reconnect", POLL_BLOCKS[i].start);
         }
+        this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
       }
       this->blink_activity_();
     } else {
-      ESP_LOGW(TAG, "Invalid Modbus frame (CRC mismatch or unexpected block)");
+      ESP_LOGW(TAG, "Invalid Modbus frame");
       this->status_set_warning();
     }
   } else {
@@ -511,8 +514,7 @@ void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
   this->last_tx_ms_ = 0;
 }
 
-RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message,
-                                                  std::vector<uint8_t> &frame) {
+RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &message, std::vector<uint8_t> &frame) {
   size_t decoded_length = 0;
   std::vector<uint8_t> encrypted((message.size() * 3) / 4 + 4);
   if (mbedtls_base64_decode(encrypted.data(), encrypted.size(), &decoded_length, message.data(), message.size()) != 0 ||
@@ -526,8 +528,7 @@ RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &me
   mbedtls_aes_init(&aes);
   int result = mbedtls_aes_setkey_dec(&aes, this->key_.data(), 128);
   if (result == 0)
-    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, encrypted.size(), iv.data(), encrypted.data(),
-                                   plaintext.data());
+    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, encrypted.size(), iv.data(), encrypted.data(), plaintext.data());
   mbedtls_aes_free(&aes);
   if (result != 0)
     return DecryptResult::FAILED;
@@ -553,8 +554,6 @@ RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &me
             this->cmd_no_echo_warned_ = true;
           }
         } else if (cn_len != 4 || memcmp(json.data() + cn_val, this->current_cmd_no_.data(), 4) != 0) {
-          ESP_LOGW(TAG, "Discarding stale response: CmdNo '%.*s' != '%s'",
-                   static_cast<int>(cn_len), json.data() + cn_val, this->current_cmd_no_.data());
           return DecryptResult::STALE_CMD_NO;
         }
       }
@@ -569,9 +568,7 @@ RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &me
   const size_t end = json.find('"', value_start);
   if (end == std::string::npos)
     return DecryptResult::FAILED;
-  return this->hex_to_bytes_(json.substr(value_start, end - value_start), frame)
-             ? DecryptResult::OK
-             : DecryptResult::FAILED;
+  return this->hex_to_bytes_(json.substr(value_start, end - value_start), frame) ? DecryptResult::OK : DecryptResult::FAILED;
 }
 
 bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
@@ -585,10 +582,18 @@ bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
     return false;
 
   const size_t reg_count = byte_count / 2;
-
   std::vector<uint16_t> words(reg_count);
   for (size_t i = 0; i < reg_count; i++)
     words[i] = frame[3 + i * 2] | (static_cast<uint16_t>(frame[4 + i * 2]) << 8);
+
+  if (this->debug_dump_) {
+    for (size_t i = 0; i < reg_count; i++) {
+      const uint16_t addr = this->current_block_start_ + i;
+      ESP_LOGI(TAG, "DUMP[%u] = 0x%04X = %u  (dec/10 = %u.%u)",
+               addr, words[i], words[i], words[i] / 10, words[i] % 10);
+    }
+    return true;
+  }
 
   switch (reg_count) {
     case 21:
@@ -600,146 +605,159 @@ bool RWB1BLE::publish_modbus_(const std::vector<uint8_t> &frame) {
     case 6:
       this->publish_block_4552_(words.data(), reg_count);
       return true;
+    case 2:
+      if (this->current_block_idx_ == BLOCK_IDX_FAULT_GRID) {
+        this->publish_block_4529_(words.data(), reg_count);
+        return true;
+      }
+      if (this->current_block_idx_ == BLOCK_IDX_PV2) {
+        this->publish_block_4563_(words.data(), reg_count);
+        return true;
+      }
+      ESP_LOGW(TAG, "Unexpected count=2 response for block#%u", static_cast<unsigned>(this->current_block_idx_));
+      return false;
     default:
       ESP_LOGW(TAG, "Unexpected register count: %u", static_cast<unsigned>(reg_count));
       return false;
   }
 }
+
 void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
   if (count < 21)
     return;
   const float pv1_v = (words[3] * 0.1f) < 5.0f ? 0.0f : (words[3] * 0.1f);
-  const float pv2_v = (words[14] * 0.1f) < 5.0f ? 0.0f : (words[14] * 0.1f);
 
-  if (this->status_sensor_ != nullptr) this->status_sensor_->publish_state(words[0]);
-  if (this->status_text_sensor_ != nullptr)
-    this->status_text_sensor_->publish_state(this->status_code_to_string_(words[0]));
-  if (this->grid_voltage_sensor_ != nullptr) this->grid_voltage_sensor_->publish_state(words[1] * 0.1f);
-  if (this->grid_frequency_sensor_ != nullptr) this->grid_frequency_sensor_->publish_state(words[2] * 0.1f);
-  if (this->pv_voltage_sensor_ != nullptr) this->pv_voltage_sensor_->publish_state(pv1_v);
-  if (this->pv_current_sensor_ != nullptr) {
+  if (this->status_sensor_) this->status_sensor_->publish_state(words[0]);
+  if (this->status_text_sensor_) this->status_text_sensor_->publish_state(this->status_code_to_string_(words[0]));
+  if (this->grid_voltage_sensor_) this->grid_voltage_sensor_->publish_state(words[1] * 0.1f);
+  if (this->grid_frequency_sensor_) this->grid_frequency_sensor_->publish_state(words[2] * 0.1f);
+  if (this->pv_voltage_sensor_) this->pv_voltage_sensor_->publish_state(pv1_v);
+  if (this->pv_current_sensor_) {
     const float pv_i = (pv1_v > 10.0f && words[4] > 0) ? (static_cast<float>(words[4]) / pv1_v) : 0.0f;
     this->pv_current_sensor_->publish_state(pv_i);
   }
-  if (this->pv_power_sensor_ != nullptr) this->pv_power_sensor_->publish_state(words[4]);
-  if (this->pv2_voltage_sensor_ != nullptr) this->pv2_voltage_sensor_->publish_state(pv2_v);
-  if (this->pv2_current_sensor_ != nullptr) {
-    const float pv2_i = (pv2_v > 10.0f && words[15] > 0) ? (static_cast<float>(words[15]) / pv2_v) : 0.0f;
-    this->pv2_current_sensor_->publish_state(pv2_i);
-  }
-  if (this->pv2_power_sensor_ != nullptr) this->pv2_power_sensor_->publish_state(words[15]);
-  if (this->pv_total_power_sensor_ != nullptr)
-    this->pv_total_power_sensor_->publish_state(static_cast<uint32_t>(words[4]) + static_cast<uint32_t>(words[15]));
-  if (this->battery_voltage_sensor_ != nullptr) this->battery_voltage_sensor_->publish_state(words[5] * 0.1f);
-  if (this->battery_soc_sensor_ != nullptr) {
+  if (this->pv_power_sensor_) this->pv_power_sensor_->publish_state(words[4]);
+  if (this->pv_total_power_sensor_ && !this->pv2_enabled_)
+    this->pv_total_power_sensor_->publish_state(static_cast<uint32_t>(words[4]));
+  if (this->battery_voltage_sensor_) this->battery_voltage_sensor_->publish_state(words[5] * 0.1f);
+  if (this->battery_soc_sensor_) {
     float soc = static_cast<float>(words[6]);
     if (soc > 100.0f) soc = 100.0f;
     this->battery_soc_sensor_->publish_state(soc);
   }
-  if (this->battery_charge_current_sensor_ != nullptr) this->battery_charge_current_sensor_->publish_state(words[7]);
-  if (this->battery_discharge_current_sensor_ != nullptr)
-    this->battery_discharge_current_sensor_->publish_state(words[8]);
-  if (this->output_voltage_sensor_ != nullptr) this->output_voltage_sensor_->publish_state(words[9] * 0.1f);
-  if (this->output_frequency_sensor_ != nullptr) this->output_frequency_sensor_->publish_state(words[10] * 0.1f);
-  if (this->load_apparent_power_sensor_ != nullptr) this->load_apparent_power_sensor_->publish_state(words[11]);
-  if (this->load_active_power_sensor_ != nullptr) this->load_active_power_sensor_->publish_state(words[12]);
-  if (this->load_percent_sensor_ != nullptr) {
+  if (this->battery_charge_current_sensor_) this->battery_charge_current_sensor_->publish_state(words[7]);
+  if (this->battery_discharge_current_sensor_) this->battery_discharge_current_sensor_->publish_state(words[8]);
+  if (this->output_voltage_sensor_) this->output_voltage_sensor_->publish_state(words[9] * 0.1f);
+  if (this->output_frequency_sensor_) this->output_frequency_sensor_->publish_state(words[10] * 0.1f);
+  if (this->load_apparent_power_sensor_) this->load_apparent_power_sensor_->publish_state(words[11]);
+  if (this->load_active_power_sensor_) this->load_active_power_sensor_->publish_state(words[12]);
+  if (this->load_percent_sensor_) {
     float lp = static_cast<float>(words[13]);
     if (lp > 100.0f) lp = 100.0f;
     this->load_percent_sensor_->publish_state(lp);
   }
-  if (this->dc_temperature_sensor_ != nullptr) this->dc_temperature_sensor_->publish_state(words[16] * 0.1f);
-  if (this->fault_code_sensor_ != nullptr) this->fault_code_sensor_->publish_state(words[18]);
-  if (this->rated_power_sensor_ != nullptr) this->rated_power_sensor_->publish_state(words[20]);
+  if (this->dc_temperature_sensor_) this->dc_temperature_sensor_->publish_state(words[16] * 0.1f);
+  if (this->rated_power_sensor_) this->rated_power_sensor_->publish_state(words[20]);
 }
 
 void RWB1BLE::publish_block_4522_(const uint16_t *w, size_t count) {
   if (count < 30)
     return;
+  // w[7] (4529 fault) and w[8] (4530 grid relay) are NOT published here —
+  // block 3 (4529-4530) is continuous and publishes them fresh.
 
-  if (this->nominal_apparent_power_sensor_ != nullptr)
-    this->nominal_apparent_power_sensor_->publish_state(w[0]);
-  if (this->nominal_output_voltage_sensor_ != nullptr)
-    this->nominal_output_voltage_sensor_->publish_state(w[1]);
-  if (this->nominal_output_current_sensor_ != nullptr)
-    this->nominal_output_current_sensor_->publish_state(w[2]);
-  if (this->nominal_battery_voltage_sensor_ != nullptr)
-    this->nominal_battery_voltage_sensor_->publish_state(w[3] * 0.1f);
-  if (this->nominal_grid_voltage_sensor_ != nullptr)
-    this->nominal_grid_voltage_sensor_->publish_state(w[4]);
-  if (this->nominal_output_frequency_sensor_ != nullptr)
-    this->nominal_output_frequency_sensor_->publish_state(w[5] * 0.1f);
-  if (this->nominal_grid_current_sensor_ != nullptr)
-    this->nominal_grid_current_sensor_->publish_state(w[6]);
-  if (this->battery_pieces_sensor_ != nullptr)
-    this->battery_pieces_sensor_->publish_state(w[7]);
-  if (this->grid_connected_switch_sensor_ != nullptr)
-    this->grid_connected_switch_sensor_->publish_state((w[8] & 0x0100) ? 1.0f : 0.0f);
-  if (this->charger_source_priority_sensor_ != nullptr)
+  if (this->nominal_apparent_power_sensor_) this->nominal_apparent_power_sensor_->publish_state(w[0]);
+  if (this->nominal_output_voltage_sensor_) this->nominal_output_voltage_sensor_->publish_state(w[1]);
+  if (this->nominal_output_current_sensor_) this->nominal_output_current_sensor_->publish_state(w[2]);
+  if (this->nominal_battery_voltage_sensor_) this->nominal_battery_voltage_sensor_->publish_state(w[3] * 0.1f);
+  if (this->nominal_grid_voltage_sensor_) this->nominal_grid_voltage_sensor_->publish_state(w[4]);
+  if (this->nominal_output_frequency_sensor_) this->nominal_output_frequency_sensor_->publish_state(w[5] * 0.1f);
+  if (this->nominal_grid_current_sensor_) this->nominal_grid_current_sensor_->publish_state(w[6]);
+  if (this->charger_source_priority_sensor_)
     this->charger_source_priority_sensor_->publish_state(this->charger_priority_to_string_(w[14]));
-  if (this->output_source_priority_sensor_ != nullptr)
-    this->output_source_priority_sensor_->publish_state(w[15]);
-  if (this->output_source_priority_text_sensor_ != nullptr)
+  if (this->output_source_priority_sensor_) this->output_source_priority_sensor_->publish_state(w[15]);
+  if (this->output_source_priority_text_sensor_)
     this->output_source_priority_text_sensor_->publish_state(this->output_source_priority_to_string_(w[15]));
-  if (this->battery_type_sensor_ != nullptr)
+  if (this->ac_input_range_sensor_)
+    this->ac_input_range_sensor_->publish_state(this->ac_input_range_to_string_(w[16]));
+  if (this->battery_type_sensor_)
     this->battery_type_sensor_->publish_state(this->battery_type_to_string_(w[17]));
-  if (this->max_charge_current_sensor_ != nullptr)
-    this->max_charge_current_sensor_->publish_state(w[19]);
-  if (this->max_ac_charge_current_sensor_ != nullptr)
-    this->max_ac_charge_current_sensor_->publish_state(w[21]);
-  if (this->back_to_grid_voltage_sensor_ != nullptr)
-    this->back_to_grid_voltage_sensor_->publish_state(w[22] * 0.1f);
-  if (this->back_to_battery_voltage_sensor_ != nullptr)
-    this->back_to_battery_voltage_sensor_->publish_state(w[23] * 0.1f);
-  if (this->bulk_charge_voltage_sensor_ != nullptr)
-    this->bulk_charge_voltage_sensor_->publish_state(w[24] * 0.1f);
-  if (this->float_charge_voltage_sensor_ != nullptr)
-    this->float_charge_voltage_sensor_->publish_state(w[25] * 0.1f);
-  if (this->low_dc_cutoff_voltage_sensor_ != nullptr)
-    this->low_dc_cutoff_voltage_sensor_->publish_state(w[26] * 0.1f);
-  if (this->equalization_voltage_sensor_ != nullptr)
-    this->equalization_voltage_sensor_->publish_state(w[27] * 0.1f);
-  if (this->equalization_time_sensor_ != nullptr)
-    this->equalization_time_sensor_->publish_state(w[28]);
-  if (this->equalization_timeout_sensor_ != nullptr)
-    this->equalization_timeout_sensor_->publish_state(w[29]);
+  if (this->output_freq_setting_sensor_)
+    this->output_freq_setting_sensor_->publish_state(this->output_freq_setting_to_string_(w[18]));
+  if (this->max_charge_current_sensor_) this->max_charge_current_sensor_->publish_state(w[19]);
+  if (this->output_voltage_setting_sensor_) this->output_voltage_setting_sensor_->publish_state(w[20]);
+  if (this->max_ac_charge_current_sensor_) this->max_ac_charge_current_sensor_->publish_state(w[21]);
+  if (this->back_to_grid_voltage_sensor_) this->back_to_grid_voltage_sensor_->publish_state(w[22] * 0.1f);
+  if (this->back_to_battery_voltage_sensor_) this->back_to_battery_voltage_sensor_->publish_state(w[23] * 0.1f);
+  if (this->bulk_charge_voltage_sensor_) this->bulk_charge_voltage_sensor_->publish_state(w[24] * 0.1f);
+  if (this->float_charge_voltage_sensor_) this->float_charge_voltage_sensor_->publish_state(w[25] * 0.1f);
+  if (this->low_dc_cutoff_voltage_sensor_) this->low_dc_cutoff_voltage_sensor_->publish_state(w[26] * 0.1f);
+  if (this->equalization_voltage_sensor_) this->equalization_voltage_sensor_->publish_state(w[27] * 0.1f);
+  if (this->equalization_time_sensor_) this->equalization_time_sensor_->publish_state(w[28]);
+  if (this->equalization_timeout_sensor_) this->equalization_timeout_sensor_->publish_state(w[29]);
 }
 
 void RWB1BLE::publish_block_4552_(const uint16_t *w, size_t count) {
   if (count < 6)
     return;
+  if (this->equalization_interval_sensor_) this->equalization_interval_sensor_->publish_state(w[0]);
 
-  if (this->equalization_interval_sensor_ != nullptr)
-    this->equalization_interval_sensor_->publish_state(w[0]);
-
+  // 4553 bits — confirmed on POW-HVM4.2K-24V-E (dump 2026-12-25, Line Mode):
+  //   0x0010 On Battery, 0x0020 AC Active, 0x0040 Load Enabled,
+  //   0x0100 Grid Relay, 0x0400 Charger Source
   const uint16_t flags_4553 = w[1];
-  if (this->binary_on_battery_sensor_ != nullptr)
-    this->binary_on_battery_sensor_->publish_state((flags_4553 & 0x0010) != 0);
-  if (this->binary_ac_active_sensor_ != nullptr)
-    this->binary_ac_active_sensor_->publish_state((flags_4553 & 0x0020) != 0);
-  if (this->binary_load_enabled_sensor_ != nullptr)
-    this->binary_load_enabled_sensor_->publish_state((flags_4553 & 0x0040) != 0);
-  if (this->binary_grid_relay_sensor_ != nullptr)
-    this->binary_grid_relay_sensor_->publish_state((flags_4553 & 0x0100) != 0);
-  if (this->binary_charger_source_sensor_ != nullptr)
-    this->binary_charger_source_sensor_->publish_state((flags_4553 & 0x0400) != 0);
+  if (this->binary_on_battery_sensor_) this->binary_on_battery_sensor_->publish_state((flags_4553 & 0x0010) != 0);
+  if (this->binary_ac_active_sensor_) this->binary_ac_active_sensor_->publish_state((flags_4553 & 0x0020) != 0);
+  if (this->binary_load_enabled_sensor_) this->binary_load_enabled_sensor_->publish_state((flags_4553 & 0x0040) != 0);
+  if (this->binary_grid_relay_sensor_) this->binary_grid_relay_sensor_->publish_state((flags_4553 & 0x0100) != 0);
+  if (this->binary_charger_source_sensor_) this->binary_charger_source_sensor_->publish_state((flags_4553 & 0x0400) != 0);
 
-  if (this->charger_status_sensor_ != nullptr)
+  if (this->charger_status_sensor_)
     this->charger_status_sensor_->publish_state(this->charger_status_to_string_(w[3]));
-
-  if (this->inverter_temperature_sensor_ != nullptr)
+  if (this->inverter_temperature_sensor_)
     this->inverter_temperature_sensor_->publish_state(w[5]);
+}
+
+void RWB1BLE::publish_block_4529_(const uint16_t *w, size_t count) {
+  if (count < 2)
+    return;
+  const uint16_t fault = w[0];
+  const uint16_t grid_flags = w[1];
+  if (this->fault_code_sensor_) this->fault_code_sensor_->publish_state(fault);
+  if (this->fault_description_sensor_)
+    this->fault_description_sensor_->publish_state(this->fault_code_to_string_(fault));
+  if (this->grid_connected_switch_sensor_)
+    this->grid_connected_switch_sensor_->publish_state((grid_flags & 0x0100) ? 1.0f : 0.0f);
+}
+
+void RWB1BLE::publish_block_4563_(const uint16_t *w, size_t count) {
+  if (count < 2)
+    return;
+  const float pv2_v = (w[0] * 0.1f) < 5.0f ? 0.0f : (w[0] * 0.1f);
+  if (this->pv2_voltage_sensor_) this->pv2_voltage_sensor_->publish_state(pv2_v);
+  if (this->pv2_power_sensor_) this->pv2_power_sensor_->publish_state(w[1]);
+  if (this->pv2_current_sensor_) {
+    const float pv2_i = (pv2_v > 10.0f && w[1] > 0) ? (static_cast<float>(w[1]) / pv2_v) : 0.0f;
+    this->pv2_current_sensor_->publish_state(pv2_i);
+  }
+  if (this->pv_total_power_sensor_ && this->pv_power_sensor_) {
+    const float pv1 = this->pv_power_sensor_->state;
+    if (!std::isnan(pv1)) {
+      this->pv_total_power_sensor_->publish_state(static_cast<uint32_t>(pv1) + static_cast<uint32_t>(w[1]));
+    }
+  }
 }
 
 std::string RWB1BLE::status_code_to_string_(uint16_t code) {
   switch (code) {
     case 0: return "Power On";
-    case 1: return "Standby";
-    case 2: return "Line / Grid";
-    case 3: return "Battery";
-    case 4: return "Bypass";
-    case 5: return "Fault";
-    case 6: return "Charging";
+    case 1: return "Test";
+    case 2: return "Stand By";
+    case 3: return "Invert Mode";
+    case 4: return "Line Mode";
+    case 5: return "Bypass";
+    case 6: return "Fault Mode";
+    case 7: return "ShutDown";
     default: {
       char buf[24];
       snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
@@ -805,9 +823,51 @@ std::string RWB1BLE::output_source_priority_to_string_(uint16_t code) {
   }
 }
 
+std::string RWB1BLE::fault_code_to_string_(uint16_t code) {
+  if (code == 0) return "No Fault";
+  static const char *const FAULTS[16] = {
+      "Fan Locked", "Over Temperature", "Battery Voltage High", "Battery Voltage Low",
+      "Output Short Circuited", "Output Voltage High", "Overload Timeout", "Bus Voltage High",
+      "Bus Soft Start Failed", "Main Relay Failed", "Over Current", "Bus Voltage Low",
+      "Inverter Soft Start Failed", "Over DC Voltage in AC Output", "Battery Connection Open",
+      "Current Sensor Failed",
+  };
+  std::string result;
+  for (uint8_t bit = 0; bit < 16; bit++) {
+    if (code & (1u << bit)) {
+      if (!result.empty()) result += "; ";
+      result += FAULTS[bit];
+    }
+  }
+  return result;
+}
+
+std::string RWB1BLE::ac_input_range_to_string_(uint16_t code) {
+  switch (code) {
+    case 0: return "Appliances (90-280VAC)";
+    case 1: return "UPS (170-280VAC)";
+    default: {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
+      return std::string(buf);
+    }
+  }
+}
+
+std::string RWB1BLE::output_freq_setting_to_string_(uint16_t code) {
+  switch (code) {
+    case 0: return "50 Hz";
+    case 1: return "60 Hz";
+    default: {
+      char buf[24];
+      snprintf(buf, sizeof(buf), "Unknown (%u)", static_cast<unsigned>(code));
+      return std::string(buf);
+    }
+  }
+}
+
 void RWB1BLE::blink_activity_() {
-  if (this->activity_led_ == nullptr)
-    return;
+  if (this->activity_led_ == nullptr) return;
   this->activity_led_->digital_write(true);
   this->set_timeout("activity_led", 100, [this]() { this->activity_led_->digital_write(false); });
 }
@@ -823,21 +883,19 @@ uint16_t RWB1BLE::crc16_modbus_(const uint8_t *data, size_t length) {
 }
 
 bool RWB1BLE::hex_to_bytes_(const std::string &hex, std::vector<uint8_t> &out) {
-  if (hex.size() % 2 != 0)
-    return false;
+  if (hex.size() % 2 != 0) return false;
   out.clear();
   out.reserve(hex.size() / 2);
-  auto nibble = [](char value) -> int {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+  auto nibble = [](char v) -> int {
+    if (v >= '0' && v <= '9') return v - '0';
+    if (v >= 'a' && v <= 'f') return v - 'a' + 10;
+    if (v >= 'A' && v <= 'F') return v - 'A' + 10;
     return -1;
   };
   for (size_t i = 0; i < hex.size(); i += 2) {
     const int high = nibble(hex[i]);
     const int low = nibble(hex[i + 1]);
-    if (high < 0 || low < 0)
-      return false;
+    if (high < 0 || low < 0) return false;
     out.push_back(static_cast<uint8_t>((high << 4) | low));
   }
   return true;
