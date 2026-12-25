@@ -1,0 +1,421 @@
+substitutions:
+  device_name: powmr-rwb1
+  friendly_name: PowMr Inverter RWB1
+  # POW-HVM4.2K-24V-E, 1 MPPT. Блоки:
+  #   4501-4521  operational  (continuous)
+  #   4522-4551  passport     (once per connection)
+  #   4552-4557  status       (continuous)
+  #   4529-4530  fault+grid   (continuous)
+  #   4563-4564  PV2          (continuous, only if enable_pv2: true)
+  # При 5s и 4 continuous-блоках (PV2 off): каждый блок ~раз в 20s.
+  update_interval: 5s
+  activity_led_pin: GPIO8
+  wifi_output_power: 8.5dB
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-c3-devkitm-1
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    advanced:
+      flash_chip: generic
+
+preferences:
+  flash_write_interval: 15min
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  min_auth_mode: WPA2
+  power_save_mode: NONE
+  output_power: ${wifi_output_power}
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+external_components:
+  - source: github://balbeska26/PowMr-easun--rwb1-esphome
+    components: [rwb1_ble]
+    refresh: 1d
+
+esp32_ble_tracker:
+  scan_parameters:
+    interval: 320ms
+    window: 30ms
+    active: false
+    continuous: true
+
+rwb1_ble:
+  dtu_id: !secret rwb1_dtu_id
+  update_interval: ${update_interval}
+  # POW-HVM4.2K-24V-E — один MPPT, PV2 (4563-4564) отключён.
+  # Для 2-MPPT моделей (HVM10.2M и т.п.) переключить в true.
+  enable_pv2: false
+  # Отладочный дамп 4501-4584. В продакшене false.
+  # Включать только для снятия сырых значений (см. README).
+  debug_dump: false
+  activity_led:
+    number: ${activity_led_pin}
+    inverted: true
+    ignore_strapping_warning: true
+
+  # === Блок 4501–4521: оперативная телеметрия ===
+  status_code:
+    name: Status Code
+    entity_category: diagnostic
+  status_text:
+    name: Inverter Status
+  grid_voltage:
+    name: Grid Voltage
+    id: grid_voltage_sensor
+  grid_frequency:
+    name: Grid Frequency
+  pv_voltage:
+    name: PV Voltage
+  pv_current:
+    name: PV Current
+    entity_category: diagnostic   # P/V-оценка
+  pv_power:
+    name: PV Power
+    id: pv_power_sensor
+  pv_total_power:
+    name: PV Total Power
+    id: pv_total_power_sensor
+  battery_voltage:
+    name: Battery Voltage
+    id: battery_voltage_sensor
+  battery_soc:
+    name: Battery State of Charge
+  battery_charge_current:
+    name: Battery Charge Current
+    id: battery_charge_current_sensor
+  battery_discharge_current:
+    name: Battery Discharge Current
+    id: battery_discharge_current_sensor
+  output_voltage:
+    name: Output Voltage
+  output_frequency:
+    name: Output Frequency
+  load_apparent_power:
+    name: Load Apparent Power
+  load_active_power:
+    name: Load Active Power
+    id: load_active_power_sensor
+  load_percent:
+    name: Load Percentage
+  dc_temperature:
+    name: DC-DC Temperature
+  rated_power:
+    name: Rated Power
+
+  # === Блок 4529–4530: ошибки + состояние сетевого реле (continuous) ===
+  fault_code:
+    name: Fault Code
+    id: fault_code_sensor
+    entity_category: diagnostic
+  fault_description:
+    name: Fault Description
+    entity_category: diagnostic
+  grid_connected_switch:
+    name: Grid Connected Switch
+    entity_category: diagnostic
+
+  # === Блок 4522–4551: паспорт/конфиг (once per connection) ===
+  nominal_apparent_power:
+    name: Nominal Apparent Power
+  nominal_output_voltage:
+    name: Nominal Output Voltage
+  nominal_output_current:
+    name: Nominal Output Current
+  nominal_battery_voltage:
+    name: Nominal Battery Voltage
+  nominal_grid_voltage:
+    name: Nominal Grid Voltage
+  nominal_output_frequency:
+    name: Nominal Output Frequency
+  nominal_grid_current:
+    name: Nominal Grid Current
+  charger_source_priority:
+    name: Charger Source Priority
+  output_source_priority:
+    name: Output Source Priority Code
+    id: output_source_priority_code
+    entity_category: diagnostic
+  output_source_priority_text:
+    name: Output Source Priority
+  ac_input_range:
+    name: AC Input Range
+    entity_category: diagnostic
+  battery_type:
+    name: Battery Type
+  output_freq_setting:
+    name: Output Frequency Setting
+    entity_category: diagnostic
+  max_charge_current:
+    name: Max Charge Current
+  output_voltage_setting:
+    name: Output Voltage Setting
+  max_ac_charge_current:
+    name: Max AC Charge Current
+  back_to_grid_voltage:
+    name: Back To Grid Voltage
+  back_to_battery_voltage:
+    name: Back To Battery Voltage
+  bulk_charge_voltage:
+    name: Bulk Charge Voltage
+  float_charge_voltage:
+    name: Float Charge Voltage
+  low_dc_cutoff_voltage:
+    name: Low DC Cutoff Voltage
+  equalization_voltage:
+    name: Equalization Voltage
+  equalization_time:
+    name: Equalization Time
+  equalization_timeout:
+    name: Equalization Timeout
+    entity_category: diagnostic
+
+  # === Блок 4552–4557: статус/флаги/температура ===
+  equalization_interval:
+    name: Equalization Interval
+    entity_category: diagnostic
+  # 4557 — подтверждено на 4.2K-E: температура инвертора (NTC)
+  inverter_temperature:
+    name: Inverter Temperature
+  # 4555 — подтверждено: Off/Idle/Active/Battery Not Connected
+  charger_status:
+    name: Charger Status
+    entity_category: diagnostic
+  # 4553 — подтверждённые биты (дамп 2026-12-25, Line Mode):
+  #   0x10 on_battery, 0x20 ac_active, 0x40 load_enabled,
+  #   0x100 grid_relay, 0x400 charger_source
+  binary_on_battery:
+    name: On Battery
+    entity_category: diagnostic
+  binary_ac_active:
+    name: AC Active
+  binary_load_enabled:
+    name: Load Enabled
+  binary_grid_relay:
+    name: Grid Relay
+    entity_category: diagnostic
+  binary_charger_source:
+    name: Charger Source
+    entity_category: diagnostic
+
+  # === PV2 (4563–4564), включать только при enable_pv2: true ===
+  pv2_voltage:
+    name: PV2 Voltage
+  pv2_current:
+    name: PV2 Current
+    entity_category: diagnostic
+  pv2_power:
+    name: PV2 Power
+
+# === Шаблонный бинарный сенсор ===
+binary_sensor:
+  - platform: template
+    name: "Grid Available"
+    device_class: power
+    lambda: |-
+      if (std::isnan(id(grid_voltage_sensor).state)) return {};
+      return id(grid_voltage_sensor).state > 150.0f;
+
+button:
+  - platform: restart
+    name: "Restart ESP32"
+    entity_category: diagnostic
+
+sensor:
+  # === Энергетические интеграторы ===
+  # Аппаратных счётчиков энергии на POW-HVM4.2K-24V-E нет (проверено
+  # полным дампом 4501-4584 + сверкой с приложением PowMr — значения
+  # Today/Month/Year/All в регистрах отсутствуют). Интеграторы — единственный
+  # корректный источник энергии.
+
+  - platform: integration
+    name: "PV Total Energy"
+    sensor: pv_total_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: template
+    name: "Battery Charge Power"
+    id: battery_charge_power_sensor
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float v = id(battery_voltage_sensor).state;
+      float i = id(battery_charge_current_sensor).state;
+      if (std::isnan(v) || std::isnan(i) || v < 10.0f) return 0.0f;
+      return v * i;
+
+  - platform: template
+    name: "Battery Discharge Power"
+    id: battery_discharge_power_sensor
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float v = id(battery_voltage_sensor).state;
+      float i = id(battery_discharge_current_sensor).state;
+      if (std::isnan(v) || std::isnan(i) || v < 10.0f) return 0.0f;
+      return v * i;
+
+  - platform: integration
+    name: "Battery Charge Total Energy"
+    sensor: battery_charge_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "Battery Discharge Total Energy"
+    sensor: battery_discharge_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: template
+    name: "Grid Import Power"
+    id: grid_import_power_sensor
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float load = id(load_active_power_sensor).state;
+      float pv = id(pv_total_power_sensor).state;
+      float bat_in = id(battery_charge_power_sensor).state;
+      float bat_out = id(battery_discharge_power_sensor).state;
+      if (std::isnan(load) || std::isnan(pv)) return {};
+      if (std::isnan(bat_in)) bat_in = 0.0f;
+      if (std::isnan(bat_out)) bat_out = 0.0f;
+      float grid = load + bat_in - bat_out - pv;
+      return grid > 0.0f ? grid : 0.0f;
+
+  - platform: template
+    name: "Grid Export Power"
+    id: grid_export_power_sensor
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float load = id(load_active_power_sensor).state;
+      float pv = id(pv_total_power_sensor).state;
+      float bat_in = id(battery_charge_power_sensor).state;
+      float bat_out = id(battery_discharge_power_sensor).state;
+      if (std::isnan(load) || std::isnan(pv)) return {};
+      if (std::isnan(bat_in)) bat_in = 0.0f;
+      if (std::isnan(bat_out)) bat_out = 0.0f;
+      float grid = load + bat_in - bat_out - pv;
+      return grid < 0.0f ? -grid : 0.0f;
+
+  - platform: integration
+    name: "Grid Import Total Energy"
+    sensor: grid_import_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "Grid Export Total Energy"
+    sensor: grid_export_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  - platform: integration
+    name: "Load Total Energy"
+    sensor: load_active_power_sensor
+    time_unit: h
+    integration_method: left
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+    accuracy_decimals: 3
+    restore: true
+    filters:
+      - multiply: 0.001
+
+  # === Диагностика ===
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: internal_temperature
+    name: "ESP32 Temperature"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Solar Coverage"
+    icon: "mdi:solar-power"
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: ${update_interval}
+    lambda: |-
+      float load = id(load_active_power_sensor).state;
+      float pv = id(pv_total_power_sensor).state;
+      if (std::isnan(load) || std::isnan(pv) || load <= 0.0f) return 0.0f;
+      float pct = (pv / load) * 100.0f;
+      return pct > 100.0f ? 100.0f : pct;
