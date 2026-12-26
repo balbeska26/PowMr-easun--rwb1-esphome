@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include <psa/crypto.h>
+
 namespace esphome::rwb1_ble {
 
 namespace espbt = esphome::esp32_ble_tracker;
@@ -105,8 +107,12 @@ class RWB1BLE : public esp32_ble_client::BLEClientBase {
  protected:
   enum class DecryptResult : uint8_t { OK, STALE_CMD_NO, FAILED };
 
+  // PSA key handle for AES-CBC (imported once in setup() from MD5(dtu_id + "SEC_")).
+  psa_key_id_t key_id_{0};
+
   bool prepare_request_();
   void send_next_fragment_();
+  void fail_current_poll_();
   void consume_fragment_(const uint8_t *data, size_t length);
   DecryptResult decrypt_response_(const std::vector<uint8_t> &message, std::vector<uint8_t> &frame);
   bool publish_modbus_(const std::vector<uint8_t> &frame);

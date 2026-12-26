@@ -5,14 +5,14 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 
 #include <esp_gattc_api.h>
 #include <esp_gatt_defs.h>
 #include <esp_random.h>
-#include <mbedtls/aes.h>
+#include <psa/crypto.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/md5.h>
 
 namespace esphome::rwb1_ble {
 
@@ -26,7 +26,7 @@ static constexpr uint32_t CONNECT_BACKOFF_MS = 5000;
 static constexpr uint8_t MAX_RX_FRAGMENTS = 32;
 static constexpr uint32_t FIRST_POLL_DELAY_MS = 500;
 static constexpr uint32_t TX_NR_PACING_MS = 20;
-static constexpr uint8_t ONCE_BLOCK_MAX_ATTEMPTS = 3;
+static constexpr uint8_t MAX_BLOCK_ATTEMPTS = 3;
 
 struct PollBlock {
   uint16_t start;
@@ -63,6 +63,15 @@ void RWB1BLE::setup() {
     this->activity_led_->setup();
     this->activity_led_->digital_write(false);
   }
+
+  // --- PSA crypto init (must be before any key import) ---
+  psa_status_t status = psa_crypto_init();
+  if (status != PSA_SUCCESS) {
+    ESP_LOGE(TAG, "PSA crypto init failed: %d", static_cast<int>(status));
+    this->mark_failed();
+    return;
+  }
+
   if (!this->key_configured_) {
     if (this->key_hex_requested_) {
       ESP_LOGE(TAG, "Explicit RWB1_AES_KEY_HEX was rejected; fix it or remove it and use dtu_id");
@@ -74,13 +83,36 @@ void RWB1BLE::setup() {
       this->mark_failed();
       return;
     }
+    // Derive AES key = MD5(dtu_id + "SEC_") using PSA Crypto API.
     const std::string key_input = this->dtu_id_ + "SEC_";
-    if (mbedtls_md5(reinterpret_cast<const unsigned char *>(key_input.data()), key_input.size(), this->key_.data()) != 0) {
-      ESP_LOGE(TAG, "Could not derive the local key");
+    size_t hash_len = 0;
+    psa_status_t hash_status = psa_hash_compute(
+        PSA_ALG_MD5,
+        reinterpret_cast<const uint8_t *>(key_input.data()),
+        key_input.size(),
+        this->key_.data(),
+        this->key_.size(),
+        &hash_len);
+    if (hash_status != PSA_SUCCESS || hash_len != this->key_.size()) {
+      ESP_LOGE(TAG, "Could not derive the local key (PSA hash: %d)", static_cast<int>(hash_status));
       this->mark_failed();
       return;
     }
   }
+
+  // --- Import the AES key into PSA once. ---
+  psa_key_attributes_t key_attr = psa_key_attributes_init();
+  psa_set_key_type(&key_attr, PSA_KEY_TYPE_AES);
+  psa_set_key_usage_flags(&key_attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+  psa_set_key_algorithm(&key_attr, PSA_ALG_CBC_NO_PADDING);
+  psa_status_t import_status = psa_import_key(&key_attr, this->key_.data(),
+                                              this->key_.size(), &this->key_id_);
+  if (import_status != PSA_SUCCESS) {
+    ESP_LOGE(TAG, "PSA import_key failed: %d", static_cast<int>(import_status));
+    this->mark_failed();
+    return;
+  }
+
   ESP_LOGI(TAG, "Read-only RWB1 BLE telemetry component started (PV2 %s, debug_dump %s)",
            this->pv2_enabled_ ? "enabled" : "disabled",
            this->debug_dump_ ? "ON" : "off");
@@ -145,6 +177,7 @@ void RWB1BLE::loop() {
     this->rx_fragments_.clear();
     this->rx_total_ = 0;
     this->status_set_warning();
+    this->fail_current_poll_();
     if (++this->timeout_count_ >= 3) {
       ESP_LOGW(TAG, "Too many BLE timeouts, forcing reconnect");
       this->timeout_count_ = 0;
@@ -242,6 +275,7 @@ bool RWB1BLE::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
           this->rx_fragments_.clear();
           this->rx_total_ = 0;
           this->status_set_warning();
+          this->fail_current_poll_();
           if (++this->timeout_count_ >= 3) {
             ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
             this->timeout_count_ = 0;
@@ -311,6 +345,8 @@ bool RWB1BLE::prepare_request_() {
         size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
         if (POLL_BLOCKS[j].once_per_connection)
           continue;
+        if (this->block_done_[j])
+          continue;
         if (j == BLOCK_IDX_PV2 && !this->pv2_enabled_)
           continue;
         idx = j;
@@ -318,16 +354,20 @@ bool RWB1BLE::prepare_request_() {
       }
     }
     if (idx == POLL_BLOCK_COUNT) {
-      ESP_LOGW(TAG, "No block to poll — internal error");
+      ESP_LOGW(TAG, "No pollable block left; forcing reconnect to reset skipped blocks");
+      this->last_connect_attempt_ = millis();
+      this->disconnect();
       return false;
     }
-    if (POLL_BLOCKS[idx].once_per_connection && ++this->block_attempts_[idx] > ONCE_BLOCK_MAX_ATTEMPTS) {
+    if (POLL_BLOCKS[idx].once_per_connection && ++this->block_attempts_[idx] > MAX_BLOCK_ATTEMPTS) {
       ESP_LOGW(TAG, "Block 0x%04X: %u attempts failed; skipping until reconnect",
-               POLL_BLOCKS[idx].start, static_cast<unsigned>(ONCE_BLOCK_MAX_ATTEMPTS));
+               POLL_BLOCKS[idx].start, static_cast<unsigned>(MAX_BLOCK_ATTEMPTS));
       this->block_done_[idx] = true;
       for (size_t k = 0; k < POLL_BLOCK_COUNT; k++) {
         size_t j = (this->poll_block_index_ + k) % POLL_BLOCK_COUNT;
         if (POLL_BLOCKS[j].once_per_connection)
+          continue;
+        if (this->block_done_[j])
           continue;
         if (j == BLOCK_IDX_PV2 && !this->pv2_enabled_)
           continue;
@@ -377,23 +417,36 @@ bool RWB1BLE::prepare_request_() {
   const size_t padded_length = ((static_cast<size_t>(json_length) + 15) / 16) * 16;
   std::vector<uint8_t> padded(padded_length, 0);
   memcpy(padded.data(), json, json_length);
+
+  // --- Multi-part AES-CBC encryption with IV = key (no padding). ---
   std::vector<uint8_t> encrypted(padded_length);
-  std::array<uint8_t, 16> iv = this->key_;
-  mbedtls_aes_context aes;
-  mbedtls_aes_init(&aes);
-  int result = mbedtls_aes_setkey_enc(&aes, this->key_.data(), 128);
-  if (result == 0)
-    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_ENCRYPT, padded.size(), iv.data(), padded.data(), encrypted.data());
-  mbedtls_aes_free(&aes);
-  if (result != 0) {
-    ESP_LOGE(TAG, "Failed to encrypt request");
+  psa_cipher_operation_t cipher_op = psa_cipher_operation_init();
+  psa_status_t status = psa_cipher_encrypt_setup(&cipher_op, this->key_id_, PSA_ALG_CBC_NO_PADDING);
+  if (status == PSA_SUCCESS)
+    status = psa_cipher_set_iv(&cipher_op, this->key_.data(), this->key_.size());
+  size_t out_len = 0;
+  size_t total_out = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_update(&cipher_op, padded.data(), padded.size(),
+                               encrypted.data(), encrypted.size(), &out_len);
+    total_out = out_len;
+  }
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_finish(&cipher_op, encrypted.data() + total_out,
+                               encrypted.size() - total_out, &out_len);
+    total_out += out_len;
+  }
+  psa_cipher_abort(&cipher_op);
+  if (status != PSA_SUCCESS) {
+    ESP_LOGE(TAG, "PSA encrypt failed: %d", static_cast<int>(status));
     return false;
   }
+  encrypted.resize(total_out);
 
   size_t encoded_length = 0;
   std::vector<uint8_t> encoded(((encrypted.size() + 2) / 3) * 4 + 1);
-  result = mbedtls_base64_encode(encoded.data(), encoded.size(), &encoded_length, encrypted.data(), encrypted.size());
-  if (result != 0)
+  int b64_result = mbedtls_base64_encode(encoded.data(), encoded.size(), &encoded_length, encrypted.data(), encrypted.size());
+  if (b64_result != 0)
     return false;
   encoded.resize(encoded_length);
 
@@ -439,6 +492,7 @@ void RWB1BLE::send_next_fragment_() {
     this->rx_fragments_.clear();
     this->rx_total_ = 0;
     this->status_set_warning();
+    this->fail_current_poll_();
     if (++this->timeout_count_ >= 3) {
       ESP_LOGW(TAG, "Too many write failures, forcing reconnect");
       this->timeout_count_ = 0;
@@ -450,6 +504,20 @@ void RWB1BLE::send_next_fragment_() {
     this->last_tx_ms_ = millis();
     this->blink_activity_();
   }
+}
+
+void RWB1BLE::fail_current_poll_() {
+  if (this->current_block_idx_ >= POLL_BLOCK_COUNT)
+    return;
+  const size_t i = this->current_block_idx_;
+  if (POLL_BLOCKS[i].once_per_connection)
+    return;
+  if (++this->block_attempts_[i] > MAX_BLOCK_ATTEMPTS) {
+    ESP_LOGW(TAG, "Block 0x%04X: %u consecutive failures; skipping until reconnect",
+             POLL_BLOCKS[i].start, static_cast<unsigned>(MAX_BLOCK_ATTEMPTS));
+    this->block_done_[i] = true;
+  }
+  this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
 }
 
 void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
@@ -496,6 +564,8 @@ void RWB1BLE::consume_fragment_(const uint8_t *data, size_t length) {
         if (POLL_BLOCKS[i].once_per_connection) {
           this->block_done_[i] = true;
           ESP_LOGI(TAG, "Block 0x%04X (passport/config) received; will not re-poll until reconnect", POLL_BLOCKS[i].start);
+        } else {
+          this->block_attempts_[i] = 0;
         }
         this->poll_block_index_ = static_cast<uint8_t>((i + 1) % POLL_BLOCK_COUNT);
       }
@@ -522,16 +592,29 @@ RWB1BLE::DecryptResult RWB1BLE::decrypt_response_(const std::vector<uint8_t> &me
     return DecryptResult::FAILED;
   encrypted.resize(decoded_length);
 
+  // --- Multi-part AES-CBC decryption with IV = key (no padding). ---
   std::vector<uint8_t> plaintext(encrypted.size());
-  std::array<uint8_t, 16> iv = this->key_;
-  mbedtls_aes_context aes;
-  mbedtls_aes_init(&aes);
-  int result = mbedtls_aes_setkey_dec(&aes, this->key_.data(), 128);
-  if (result == 0)
-    result = mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, encrypted.size(), iv.data(), encrypted.data(), plaintext.data());
-  mbedtls_aes_free(&aes);
-  if (result != 0)
+  psa_cipher_operation_t cipher_op = psa_cipher_operation_init();
+  psa_status_t status = psa_cipher_decrypt_setup(&cipher_op, this->key_id_, PSA_ALG_CBC_NO_PADDING);
+  if (status == PSA_SUCCESS)
+    status = psa_cipher_set_iv(&cipher_op, this->key_.data(), this->key_.size());
+  size_t out_len = 0;
+  size_t total_out = 0;
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_update(&cipher_op, encrypted.data(), encrypted.size(),
+                               plaintext.data(), plaintext.size(), &out_len);
+    total_out = out_len;
+  }
+  if (status == PSA_SUCCESS) {
+    status = psa_cipher_finish(&cipher_op, plaintext.data() + total_out,
+                               plaintext.size() - total_out, &out_len);
+    total_out += out_len;
+  }
+  psa_cipher_abort(&cipher_op);
+  if (status != PSA_SUCCESS)
     return DecryptResult::FAILED;
+  plaintext.resize(total_out);
+
   while (!plaintext.empty() && plaintext.back() == 0)
     plaintext.pop_back();
   const std::string json(plaintext.begin(), plaintext.end());
@@ -663,8 +746,6 @@ void RWB1BLE::publish_block_4501_(const uint16_t *words, size_t count) {
 void RWB1BLE::publish_block_4522_(const uint16_t *w, size_t count) {
   if (count < 30)
     return;
-  // w[7] (4529 fault) and w[8] (4530 grid relay) are NOT published here —
-  // block 3 (4529-4530) is continuous and publishes them fresh.
 
   if (this->nominal_apparent_power_sensor_) this->nominal_apparent_power_sensor_->publish_state(w[0]);
   if (this->nominal_output_voltage_sensor_) this->nominal_output_voltage_sensor_->publish_state(w[1]);
@@ -702,9 +783,6 @@ void RWB1BLE::publish_block_4552_(const uint16_t *w, size_t count) {
     return;
   if (this->equalization_interval_sensor_) this->equalization_interval_sensor_->publish_state(w[0]);
 
-  // 4553 bits — confirmed on POW-HVM4.2K-24V-E (dump 2026-12-25, Line Mode):
-  //   0x0010 On Battery, 0x0020 AC Active, 0x0040 Load Enabled,
-  //   0x0100 Grid Relay, 0x0400 Charger Source
   const uint16_t flags_4553 = w[1];
   if (this->binary_on_battery_sensor_) this->binary_on_battery_sensor_->publish_state((flags_4553 & 0x0010) != 0);
   if (this->binary_ac_active_sensor_) this->binary_ac_active_sensor_->publish_state((flags_4553 & 0x0020) != 0);
