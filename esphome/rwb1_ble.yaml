@@ -9,6 +9,10 @@ substitutions:
   #   4563-4564  PV2          (continuous, only if enable_pv2: true)
   # При 5s и 4 continuous-блоках (PV2 off): каждый блок ~раз в 20s.
   update_interval: 5s
+  # Deadband сетевого баланса в % от максимального из потоков (load/pv/bat).
+  # Потери инвертора/зарядного тракта (5-8%) дают фантомный grid-поток вблизи
+  # нуля; порог ниже 8-10% фантом не ловит .
+  grid_deadband_pct: 10
   activity_led_pin: GPIO8
   wifi_output_power: 8.5dB
 
@@ -129,6 +133,9 @@ rwb1_ble:
   fault_description:
     name: Fault Description
     entity_category: diagnostic
+  # DEPRECATED: тот же бит 0x100 уже публикуется бинарным сенсором
+  # binary_grid_relay (регистр 4553). Оставлен для совместимости
+  # существующих автоматизаций; в новых используйте binary_grid_relay.
   grid_connected_switch:
     name: Grid Connected Switch
     entity_category: diagnostic
@@ -207,6 +214,7 @@ rwb1_ble:
     entity_category: diagnostic
   binary_ac_active:
     name: AC Active
+    id: binary_ac_active
   binary_load_enabled:
     name: Load Enabled
   binary_grid_relay:
@@ -322,6 +330,12 @@ sensor:
     accuracy_decimals: 0
     update_interval: ${update_interval}
     lambda: |-
+      // Сетевой баланс — косвенная оценка: grid = load + bat_in - bat_out - pv.
+      // 1) Пока инвертор питает нагрузку от АКБ (AC Active = OFF), реальный
+      //    сетевой поток равен нулю — не интегрируем фантом.
+      // 2) Deadband ${grid_deadband_pct}% от максимального потока гасит фантомный
+      //    grid вокруг нуля, порождённый потерями инвертора/зарядного тракта.
+      if (id(binary_ac_active).has_state() && !id(binary_ac_active).state) return 0.0f;
       float load = id(load_active_power_sensor).state;
       float pv = id(pv_total_power_sensor).state;
       float bat_in = id(battery_charge_power_sensor).state;
@@ -330,6 +344,8 @@ sensor:
       if (std::isnan(bat_in)) bat_in = 0.0f;
       if (std::isnan(bat_out)) bat_out = 0.0f;
       float grid = load + bat_in - bat_out - pv;
+      float flow = std::max(std::max(std::max(load, pv), bat_in), bat_out);
+      if (std::fabs(grid) < ${grid_deadband_pct} / 100.0f * flow) return 0.0f;
       return grid > 0.0f ? grid : 0.0f;
 
   - platform: template
@@ -341,6 +357,12 @@ sensor:
     accuracy_decimals: 0
     update_interval: ${update_interval}
     lambda: |-
+      // Сетевой баланс — косвенная оценка: grid = load + bat_in - bat_out - pv.
+      // 1) Пока инвертор питает нагрузку от АКБ (AC Active = OFF), реальный
+      //    сетевой поток равен нулю — не интегрируем фантом.
+      // 2) Deadband ${grid_deadband_pct}% от максимального потока гасит фантомный
+      //    grid вокруг нуля, порождённый потерями инвертора/зарядного тракта.
+      if (id(binary_ac_active).has_state() && !id(binary_ac_active).state) return 0.0f;
       float load = id(load_active_power_sensor).state;
       float pv = id(pv_total_power_sensor).state;
       float bat_in = id(battery_charge_power_sensor).state;
@@ -349,6 +371,8 @@ sensor:
       if (std::isnan(bat_in)) bat_in = 0.0f;
       if (std::isnan(bat_out)) bat_out = 0.0f;
       float grid = load + bat_in - bat_out - pv;
+      float flow = std::max(std::max(std::max(load, pv), bat_in), bat_out);
+      if (std::fabs(grid) < ${grid_deadband_pct} / 100.0f * flow) return 0.0f;
       return grid < 0.0f ? -grid : 0.0f;
 
   - platform: integration
