@@ -1,0 +1,61 @@
+type: vertical-stack
+cards:
+  - type: entities
+    title: ?? Настройки инвертора и флаги (P-меню)
+    show_header_toggle: false
+    entities:
+      - entity: sensor.powmr_inverter_rwb1_mains_input_range
+        name: Диапазон входного напряжения (P03)
+      - entity: sensor.powmr_inverter_rwb1_output_set_voltage
+        name: Уставка выходного напряжения
+      - entity: sensor.powmr_inverter_rwb1_output_set_frequency
+        name: Уставка выходной частоты
+      - entity: binary_sensor.powmr_inverter_rwb1_overload_restart
+        name: Авторестарт при перегрузке
+      - entity: binary_sensor.powmr_inverter_rwb1_overtemperature_restart
+        name: Авторестарт при перегреве
+      - entity: binary_sensor.powmr_inverter_rwb1_overload_to_bypass
+        name: Переход на байпас при перегрузке
+      - entity: binary_sensor.powmr_inverter_rwb1_buzzer
+        name: Звуковой сигнал (Buzzer)
+      - entity: binary_sensor.powmr_inverter_rwb1_beep_on_mains_fail
+        name: Сигнал при пропадании сети
+      - entity: binary_sensor.powmr_inverter_rwb1_lcd_backlight
+        name: Подсветка дисплея
+      - entity: binary_sensor.powmr_inverter_rwb1_auto_return_first_page
+        name: Автовозврат на главный экран
+      - entity: binary_sensor.powmr_inverter_rwb1_record_fault_code
+        name: Запись кодов ошибок
+      - entity: sensor.powmr_inverter_rwb1_grid_connected_switch
+        name: Режим подмешивания / Grid-Tie
+      - entity: sensor.powmr_inverter_rwb1_led_pattern_switch
+        name: Режим LED-подсветки
+      - entity: button.powmr_inverter_rwb1_restart_esp32
+        name: Перезагрузить ESP32
+
+  - type: entities
+    title: ?? Паспортные данные (hlg6) и диагностика
+    show_header_toggle: false
+    entities:
+      - entity: sensor.powmr_inverter_rwb1_rated_power
+        name: Номинальная мощность
+      - entity: sensor.powmr_inverter_rwb1_nominal_apparent_power
+        name: Номинальная полная мощность
+      - entity: sensor.powmr_inverter_rwb1_nominal_output_voltage
+        name: Номинальное выходное напряжение
+      - entity: sensor.powmr_inverter_rwb1_nominal_output_current
+        name: Номинальный выходной ток
+      - entity: sensor.powmr_inverter_rwb1_nominal_output_frequency
+        name: Номинальная выходная частота
+      - entity: sensor.powmr_inverter_rwb1_nominal_battery_voltage
+        name: Номинальное напряжение АКБ
+      - entity: sensor.powmr_inverter_rwb1_nominal_grid_voltage
+        name: Номинальное напряжение сети
+      - entity: sensor.powmr_inverter_rwb1_nominal_grid_current
+        name: Номинальный ток сети
+      - entity: sensor.powmr_inverter_rwb1_main_cpu_version
+        name: Версия прошивки CPU
+      - entity: sensor.powmr_inverter_rwb1_status_code
+        name: Код статуса (raw)
+      - entity: sensor.powmr_inverter_rwb1_fault_code
+        name: Код ошибки (raw)
