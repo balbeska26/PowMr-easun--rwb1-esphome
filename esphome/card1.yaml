@@ -1,35 +1,47 @@
 type: vertical-stack
 cards:
   - type: entities
-    title: ? PowMr 4.2 kW — Статус
+    title: вљЎ PowMr 4.2 kW вЂ” РЎС‚Р°С‚СѓСЃ
     show_header_toggle: false
     entities:
-      - entity: text_sensor.powmr_inverter_rwb1_inverter_status
-        name: Режим работы
+      - entity: sensor.powmr_inverter_rwb1_inverter_status
+        name: Р РµР¶РёРј СЂР°Р±РѕС‚С‹
         icon: mdi:solar-power-variant
-      - entity: text_sensor.powmr_inverter_rwb1_fault_description
-        name: Состояние ошибок
+      - entity: sensor.powmr_inverter_rwb1_fault_description
+        name: РЎРѕСЃС‚РѕСЏРЅРёРµ РѕС€РёР±РѕРє
         icon: mdi:alert-circle-check-outline
+      - entity: sensor.powmr_inverter_rwb1_output_source_priority
+        name: РџСЂРёРѕСЂРёС‚РµС‚ РІС‹С…РѕРґР° (P01)
+        icon: mdi:source-branch
       - entity: binary_sensor.powmr_inverter_rwb1_grid_available
-        name: Внешняя сеть 220В
+        name: Р’РЅРµС€РЅСЏСЏ СЃРµС‚СЊ 220Р’
+      - entity: binary_sensor.powmr_inverter_rwb1_mains_connected
+        name: РЎРµС‚СЊ РїРѕРґРєР»СЋС‡РµРЅР°
+        icon: mdi:transmission-tower
       - entity: binary_sensor.powmr_inverter_rwb1_ac_active
-        name: Сеть активна
+        name: AC РІС‹С…РѕРґ Р°РєС‚РёРІРµРЅ
         icon: mdi:power-plug
       - entity: binary_sensor.powmr_inverter_rwb1_on_battery
-        name: Работа от АКБ
+        name: Р Р°Р±РѕС‚Р° РѕС‚ РђРљР‘
         icon: mdi:battery-charging
       - entity: binary_sensor.powmr_inverter_rwb1_load_enabled
-        name: Выход включён
+        name: РќР°РіСЂСѓР·РєР° РІРєР»СЋС‡РµРЅР°
         icon: mdi:power
+      - entity: binary_sensor.powmr_inverter_rwb1_pv_working
+        name: PV РіРµРЅРµСЂР°С†РёСЏ Р°РєС‚РёРІРЅР°
+        icon: mdi:white-balance-sunny
+      - entity: binary_sensor.powmr_inverter_rwb1_mppt_charge_active
+        name: MPPT Р·Р°СЂСЏРґ Р°РєС‚РёРІРµРЅ
+        icon: mdi:solar-panel
       - entity: sensor.powmr_inverter_rwb1_solar_coverage
-        name: Покрытие нагрузки солнцем
+        name: РџРѕРєСЂС‹С‚РёРµ РЅР°РіСЂСѓР·РєРё СЃРѕР»РЅС†РµРј
 
   - type: horizontal-stack
     cards:
       - type: gauge
         entity: sensor.powmr_inverter_rwb1_pv_total_power
-        name: Солнце (PV)
-        unit: Вт
+        name: РЎРѕР»РЅС†Рµ (PV)
+        unit: Р’С‚
         min: 0
         max: 4200
         severity:
@@ -38,8 +50,8 @@ cards:
           red: 0
       - type: gauge
         entity: sensor.powmr_inverter_rwb1_load_active_power
-        name: Нагрузка
-        unit: Вт
+        name: РќР°РіСЂСѓР·РєР°
+        unit: Р’С‚
         min: 0
         max: 4200
         severity:
@@ -48,22 +60,30 @@ cards:
           red: 3600
 
   - type: entities
-    title: ?? Солнечные панели и ?? Сеть
+    title: вЂпёЏ РЎРѕР»РЅРµС‡РЅС‹Рµ РїР°РЅРµР»Рё, РЎРµС‚СЊ Рё Р’С‹С…РѕРґ
     show_header_toggle: false
     entities:
       - entity: sensor.powmr_inverter_rwb1_pv_voltage
-        name: Напряжение PV1
+        name: РќР°РїСЂСЏР¶РµРЅРёРµ PV
       - entity: sensor.powmr_inverter_rwb1_pv_current
-        name: Ток PV1
+        name: РўРѕРє PV
       - entity: sensor.powmr_inverter_rwb1_pv_power
-        name: Мощность PV1
+        name: РњРѕС‰РЅРѕСЃС‚СЊ PV
       - entity: sensor.powmr_inverter_rwb1_grid_voltage
-        name: Напряжение сети (вход)
+        name: РќР°РїСЂСЏР¶РµРЅРёРµ СЃРµС‚Рё (РІС…РѕРґ)
       - entity: sensor.powmr_inverter_rwb1_grid_frequency
-        name: Частота сети
+        name: Р§Р°СЃС‚РѕС‚Р° СЃРµС‚Рё
       - entity: sensor.powmr_inverter_rwb1_grid_import_power
-        name: Потребление от сети
+        name: РџРѕС‚СЂРµР±Р»РµРЅРёРµ РѕС‚ СЃРµС‚Рё (РѕС†РµРЅРєР°)
+      - entity: sensor.powmr_inverter_rwb1_grid_export_power
+        name: РћС‚РґР°С‡Р° РІ СЃРµС‚СЊ / РёР·Р»РёС€РєРё (РѕС†РµРЅРєР°)
       - entity: sensor.powmr_inverter_rwb1_output_voltage
-        name: Выходное напряжение
+        name: Р’С‹С…РѕРґРЅРѕРµ РЅР°РїСЂСЏР¶РµРЅРёРµ
+      - entity: sensor.powmr_inverter_rwb1_output_frequency
+        name: Р’С‹С…РѕРґРЅР°СЏ С‡Р°СЃС‚РѕС‚Р°
+      - entity: sensor.powmr_inverter_rwb1_load_active_power
+        name: РђРєС‚РёРІРЅР°СЏ РјРѕС‰РЅРѕСЃС‚СЊ РЅР°РіСЂСѓР·РєРё
+      - entity: sensor.powmr_inverter_rwb1_load_apparent_power
+        name: РџРѕР»РЅР°СЏ РјРѕС‰РЅРѕСЃС‚СЊ РЅР°РіСЂСѓР·РєРё
       - entity: sensor.powmr_inverter_rwb1_load_percentage
-        name: Загрузка инвертора
+        name: Р—Р°РіСЂСѓР·РєР° РёРЅРІРµСЂС‚РѕСЂР°
