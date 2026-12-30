@@ -103,8 +103,6 @@ cloud or internet connection required.
 2. Copy `esphome/rwb1_ble.yaml` over the generated device configuration.
 3. Find the RWB1 **DTU ID** in the vendor application. Depending on the app
    and version, the same identifier may be labelled **Device PN** or **Device
-   Name**. Use the instructions in [How to find the DTU ID](#how-to-find-the-dtu-id),
-   then add it only to the ESPHome secrets file:
-
+   Name**. 
    ```yaml
    rwb1_dtu_id: "YOUR_RWB1_DTU_ID"
